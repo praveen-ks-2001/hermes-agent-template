@@ -15,7 +15,7 @@ release.
 **Hermes v0.22.2 · minor**
 
 ### Improvements
-- **UberLLM** is now in the Setup provider dropdown (OpenAI-compatible gateway, `UBERLLM_API_KEY`).
+- **MartLLM** is now in the Setup provider dropdown (OpenAI-compatible gateway, `MARTLLM_API_KEY`).
 
 ---
 
