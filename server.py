@@ -41,7 +41,7 @@ import tempfile
 import time
 import zipfile
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -75,6 +75,16 @@ ENV_FILE = Path(HERMES_HOME) / ".env"
 # so this always reflects what actually got built rather than a hardcoded
 # string that would go stale — or worse, misreport after a deliberate rollback.
 HERMES_VERSION = os.environ.get("HERMES_REF", "").strip()
+
+# v0.23.4 added pluggable config backends (hermes_cli/config_backend.py). A
+# HERMES_CONFIG_BACKEND Railway variable naming anything but the file backend
+# reaches this process's own os.environ, and the Hermes code server.py imports
+# then exits it ("Hermes does not start without its remote config") — the
+# container restart-loops. Every Setup save writes config.yaml, so this
+# template only runs the file backend; drop it before any Hermes import.
+if os.environ.get("HERMES_CONFIG_BACKEND", "").strip().lower() not in ("", "file"):
+    print(f"[server] ignoring HERMES_CONFIG_BACKEND={os.environ.pop('HERMES_CONFIG_BACKEND')!r}: "
+          "Setup stores settings in config.yaml, so Hermes runs its file backend", flush=True)
 
 
 def _resolve_pairing_dir() -> Path:
@@ -288,6 +298,12 @@ ENV_VARS = [
     ("AWS_ACCESS_KEY_ID",        "AWS Access Key ID",        "provider",  True),
     ("AWS_SECRET_ACCESS_KEY",    "AWS Secret Access Key",    "bedrock",   True),
     ("AWS_DEFAULT_REGION",       "AWS Region",               "bedrock",   False),
+    # v0.23.4 moved Copilot out of core into the catalog plugin `github-copilot`
+    # (hermes_cli/left_core_migration.py). Setup no longer offers it — picking it
+    # made /api/model/set 400 and left a silent bot — and HERMES_PROVIDER_IDS no
+    # longer maps it. The key stays registered so an existing Copilot volume
+    # still counts as configured and starts; Hermes installs the plugin for a
+    # home whose model.provider already selects copilot.
     ("COPILOT_GITHUB_TOKEN",     "GitHub Copilot",           "provider",  True),
     ("GMI_API_KEY",              "GMI Cloud",                "provider",  True),
     ("OPENCODE_ZEN_API_KEY",     "OpenCode Zen",             "provider",  True),
@@ -330,6 +346,9 @@ ENV_VARS = [
     ("FAL_KEY",                  "FAL (image gen)",          "tool",      True),
     ("BROWSERBASE_API_KEY",      "Browserbase key",          "tool",      True),
     ("BROWSERBASE_PROJECT_ID",   "Browserbase project",      "tool",      False),
+    # Browser Use cloud: with either cloud key set browsing works without a
+    # local Chromium, so _apply_browser_policy() leaves the toolset on.
+    ("BROWSER_USE_API_KEY",      "Browser Use key",          "tool",      True),
     ("GITHUB_TOKEN",             "GitHub token",             "tool",      True),
     ("VOICE_TOOLS_OPENAI_KEY",   "OpenAI (voice/TTS)",       "tool",      True),
     ("HONCHO_API_KEY",           "Honcho (memory)",          "tool",      True),
@@ -389,7 +408,6 @@ HERMES_PROVIDER_IDS = {
     "ANTHROPIC_API_KEY":     "anthropic",
     "XAI_API_KEY":           "xai",
     "AWS_ACCESS_KEY_ID":     "bedrock",
-    "COPILOT_GITHUB_TOKEN":  "copilot",
     "GMI_API_KEY":           "gmi",
     "OPENCODE_ZEN_API_KEY":  "opencode-zen",
     "OPENCODE_GO_API_KEY":   "opencode-go",
@@ -599,6 +617,60 @@ def _restore_file_snapshot(path: Path, snapshot: tuple[bytes, int] | None) -> No
         Path(tmp_name).unlink(missing_ok=True)
 
 
+# Browsing. v0.22.2 had no usable browser here and the template seeded
+# `browser.backend: off`. v0.23.4 removed both the built-in browser tools and
+# that key (config step 52); browser_exec is now always offered, and its first
+# use downloads ~170 MB of Chromium into an image that lacks its system
+# libraries. Upstream's documented off switch for headless/Docker deployments
+# is `agent.disabled_toolsets: [browser]` (toolsets.py). The template turns the
+# toolset off unless a remote browser is configured (Browser Use or Browserbase
+# credentials, an explicit browser.cloud_provider, or a CDP URL), which works
+# without a local Chromium. It only ever removes an entry it added itself
+# (BROWSER_POLICY_KEY records that), and once the operator re-enables the
+# toolset natively it never touches it again.
+BROWSER_POLICY_KEY = "_template_browser_policy"
+REMOTE_BROWSER_ENV_KEYS = ("BROWSER_USE_API_KEY", "BROWSERBASE_API_KEY", "BROWSER_CDP_URL")
+
+
+def _remote_browser_configured(config: dict, env_data: dict[str, str]) -> bool:
+    browser = config.get("browser") if isinstance(config.get("browser"), dict) else {}
+    provider = str(browser.get("cloud_provider") or "").strip().lower()
+    if provider and provider != "local":
+        return True
+    if str(browser.get("cdp_url") or "").strip():
+        return True
+    return any(str(env_data.get(k) or os.environ.get(k) or "").strip() for k in REMOTE_BROWSER_ENV_KEYS)
+
+
+def _apply_browser_policy(merged: dict, env_data: dict[str, str]) -> None:
+    browser = merged.get("browser")
+    if isinstance(browser, dict) and (browser.get("backend") is False
+                                      or str(browser.get("backend", "")).strip().lower() == "off"):
+        # The template's own pre-v0.23.4 seed; dead since config step 52.
+        browser = {k: v for k, v in browser.items() if k != "backend"}
+        merged["browser"] = browser
+    agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
+    disabled = agent.get("disabled_toolsets")
+    disabled = [str(x) for x in disabled] if isinstance(disabled, list) else []
+    state = merged.get(BROWSER_POLICY_KEY)
+    if state == "disabled" and "browser" not in disabled:
+        state = "operator"          # re-enabled natively: theirs from now on
+    if state != "operator":
+        if _remote_browser_configured(merged, env_data):
+            if state == "disabled":
+                disabled = [x for x in disabled if x != "browser"]
+            state = "remote" if state in ("disabled", "remote") else state
+        elif "browser" not in disabled:
+            disabled.append("browser")
+            state = "disabled"
+    agent["disabled_toolsets"] = disabled
+    merged["agent"] = agent
+    if state is None:
+        merged.pop(BROWSER_POLICY_KEY, None)
+    else:
+        merged[BROWSER_POLICY_KEY] = state
+
+
 def write_config_yaml(data: dict[str, str], *, reset_model: bool = False, preserve_model: bool = False) -> None:
     """Write config.yaml — deep-merge template defaults with any existing user/cron-managed sections.
 
@@ -719,15 +791,10 @@ def write_config_yaml(data: dict[str, str], *, reset_model: bool = False, preser
     merged_terminal["cwd"] = "/tmp"
     merged["terminal"] = merged_terminal
 
-    # This image has no browser runtime. Keep upstream's explicit opt-out as
-    # the default; preserve a backend the operator configured in Hermes.
-    merged_browser = dict(merged.get("browser") if isinstance(merged.get("browser"), dict) else {})
-    merged_browser.setdefault("backend", "off")
-    merged["browser"] = merged_browser
-
     merged_agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
     merged_agent.setdefault("max_iterations", 50)
     merged["agent"] = merged_agent
+    _apply_browser_policy(merged, data)
 
     # NOTE: we used to pin `session_reset.mode = "both"` here so conversation
     # auto-reset didn't depend on volume age. v2026.9.11 RETIRED the feature:
@@ -862,8 +929,10 @@ def hermes_dashboard_auth_secret() -> str:
 # existing Chat page is still open; the page then retries with its old token and
 # every /api/pty + /api/events upgrade is rejected with 403 until the user
 # reloads. Keep the token stable only for this wrapper process's lifetime. It
-# still rotates on every container restart, and gated/public dashboards reject
-# this legacy token in favour of their normal single-use WS tickets.
+# still rotates on every container restart. Gated dashboards mint single-use WS
+# tickets; since v0.23.4 the session-token auth plugin also registers in gated
+# mode, so this token is a live dashboard credential there too — it is never
+# persisted and never handed to the gateway.
 _DASHBOARD_SESSION_TOKEN = secrets.token_urlsafe(32)
 
 
@@ -918,7 +987,17 @@ DASHBOARD_TRUST_KEYS = (
 
 # Only a restored or hand-edited .env can carry these, so .env is healed once at
 # boot and after a restore rather than checked on every read.
-ENV_FILE_FORBIDDEN_KEYS = DASHBOARD_KILLING_KEYS + DASHBOARD_TRUST_KEYS
+# v0.23.4 can read configuration through a pluggable backend
+# (hermes_cli/config_backend.py, HERMES_CONFIG_BACKEND=<kind>). Every /setup
+# save writes $HERMES_HOME/config.yaml, so any non-file backend would silently
+# ignore them all — and refuses `hermes backup`/`import` outright. Kept out of
+# both the .env file and the child env (a Railway variable gets a log line).
+CONFIG_BACKEND_KEY = "HERMES_CONFIG_BACKEND"
+
+ENV_FILE_FORBIDDEN_KEYS = DASHBOARD_KILLING_KEYS + DASHBOARD_TRUST_KEYS + (CONFIG_BACKEND_KEY,)
+
+
+_config_backend_warned = False
 
 
 def build_hermes_env() -> dict[str, str]:
@@ -936,7 +1015,14 @@ def build_hermes_env() -> dict[str, str]:
 
     validate_profile_execution_environment(Path(HERMES_HOME))
     env = {**os.environ, "HERMES_HOME": HERMES_HOME}
-    env.update(read_env(ENV_FILE))
+    # v0.23.4 refuses to let a .env file set its launch-only keys
+    # (hermes_constants.LAUNCH_ONLY_ENV_KEYS: HERMES_HOME, HERMES_MANAGED_DIR,
+    # GATEWAY_STATUS_REPORT_URL) — they decide which home and status endpoint a
+    # process belongs to, so they come from the launcher only. This merge would
+    # otherwise launder a hand-edited HERMES_HOME into every child and point
+    # the gateway and dashboard at a different home than /setup reads.
+    from hermes_constants import is_launch_only_env_key
+    env.update({k: v for k, v in read_env(ENV_FILE).items() if not is_launch_only_env_key(k)})
     for key in IMAGE_EXECUTION_ENV_KEYS:
         if key in os.environ:
             env[key] = os.environ[key]
@@ -956,12 +1042,16 @@ def build_hermes_env() -> dict[str, str]:
     # <= 0 skips the check and the ledger write entirely. setdefault so a
     # Railway service variable or .env can still re-enable it.
     env.setdefault("HERMES_GATEWAY_MAX_STARTS", "0")
-    # v2026.8.3's `agent.restart_after_turn_timeout` (default 21600) makes
-    # /restart wait for the active turn, so a wedged turn leaves the bot alive,
-    # /health 200 and refusing every message for up to 6h. `0` is upstream's
-    # documented disable and restores v2026.7.20's immediate drain. Read before
-    # config.yaml, and inherited by all three restart paths (in-band, SIGUSR1,
-    # and the dashboard's detached restart). setdefault: set e.g. 120 to re-arm.
+    # `agent.restart_after_turn_timeout`. v2026.8.3 made /restart wait up to it
+    # (default 21600) for the active turn, parking a wedged bot for 6h; `0` is
+    # upstream's documented disable. v0.23.4 rebuilt restarts as "restart when
+    # idle" (gateway/restart_when_idle.py): the gateway keeps serving and exits
+    # at the first idle moment, and this value became only the interval of its
+    # "still waiting on …" warnings (default 1800). It still matters here: the
+    # native `hermes gateway restart` CLI waits after_turn + 85 s for the old
+    # gateway, so the default would let a dashboard Restart hold our lifecycle
+    # for ~31 min. Keep 0. Read before config.yaml and inherited by every
+    # restart path. setdefault: set e.g. 120 to re-arm.
     env.setdefault("HERMES_RESTART_AFTER_TURN_TIMEOUT", "0")
     # v2026.8.31 moved the terminal/code-exec scratch root from /tmp to
     # $HERMES_HOME/cache/terminal whenever TERMINAL_TEMP_DIR and TMPDIR are both
@@ -1017,6 +1107,14 @@ def build_hermes_env() -> dict[str, str]:
     # our own os.environ; _sanitize_env_file() covers the .env file).
     for key in DASHBOARD_KILLING_KEYS:
         env.pop(key, None)
+    backend = env.get(CONFIG_BACKEND_KEY, "").strip().lower()
+    if backend and backend != "file":
+        env.pop(CONFIG_BACKEND_KEY)
+        global _config_backend_warned
+        if not _config_backend_warned:
+            _config_backend_warned = True
+            print(f"[server] ignoring {CONFIG_BACKEND_KEY}={backend!r}: Setup stores settings in "
+                  f"config.yaml, so Hermes is started with its file backend", flush=True)
     # Configure hermes' own auth provider, then declare the public URL. The URL
     # engages hermes' auth gate, and the gate SystemExits at startup unless a
     # provider is registered — so it is only ever set alongside credentials that
@@ -1063,8 +1161,8 @@ def _sanitize_env_file() -> None:
     except OSError as e:
         print(f"[server] could not strip {removed} from .env: {e}", flush=True)
         return
-    print(f"[server] removed {', '.join(removed)} from .env — it would have "
-          f"shut the dashboard down or broken its sign-in", flush=True)
+    print(f"[server] removed {', '.join(removed)} from .env — the template owns these: "
+          f"they would stop Hermes from starting or break the dashboard's sign-in", flush=True)
 
 
 def write_env(path: Path, data: dict[str, str]) -> None:
@@ -1079,8 +1177,8 @@ def write_env(path: Path, data: dict[str, str]) -> None:
     forbidden = [k for k in ENV_FILE_FORBIDDEN_KEYS if k in data]
     if forbidden:
         data = {k: v for k, v in data.items() if k not in ENV_FILE_FORBIDDEN_KEYS}
-        print(f"[server] refused to write {', '.join(forbidden)} to .env — "
-              f"it would have shut the dashboard down or broken its sign-in",
+        print(f"[server] refused to write {', '.join(forbidden)} to .env — the template owns these: "
+              f"they would stop Hermes from starting or break the dashboard's sign-in",
               flush=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     cat_order = ["model", "provider", "bedrock", "azure", "router", "custom", "tool",
@@ -1199,6 +1297,7 @@ def _apply_xai_oauth_config(model: str, *, on_config_saved=None) -> None:
     merged_agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
     merged_agent.setdefault("max_iterations", 50)
     merged["agent"] = merged_agent
+    _apply_browser_policy(merged, read_env(ENV_FILE))
     merged["data_dir"] = HERMES_HOME
 
     _write_config_atomic(config_path, merged)
@@ -1533,18 +1632,45 @@ def is_config_complete(data: dict[str, str] | None = None) -> bool:
     return has_model and has_provider
 
 
+# v0.23.4 stores credentials Hermes writes itself under generated .env names
+# (hermes_cli/config_secret_refs.py): /api/model/set moves a custom endpoint's
+# key to HERMES_CUSTOM_<HOST>_<HASH>_API_KEY and leaves `${...}` in config.yaml.
+# Those names are not in ENV_VARS, so without this the full key reached the
+# browser in GET /setup/api/config.
+GENERATED_SECRET_KEY_RE = re.compile(
+    r"(?:HERMES_(?:CUSTOM|PROVIDER)_[A-Z0-9_]+|HERMES_MODEL|HERMES_DELEGATION|AUXILIARY_[A-Z0-9_]+)_API_KEY")
+
+
+def is_secret_key(key: str) -> bool:
+    return key in SECRET_KEYS or GENERATED_SECRET_KEY_RE.fullmatch(key) is not None
+
+
 def mask(data: dict[str, str]) -> dict[str, str]:
     return {
-        k: (v[:8] + "***" if len(v) > 8 else "***") if k in SECRET_KEYS and v else v
+        k: (v[:8] + "***" if len(v) > 8 else "***") if is_secret_key(k) and v else v
         for k, v in data.items()
     }
 
 
 def unmask(new: dict[str, str], existing: dict[str, str]) -> dict[str, str]:
     return {
-        k: (existing.get(k, "") if k in SECRET_KEYS and v.endswith("***") else v)
+        k: (existing.get(k, "") if is_secret_key(k) and v.endswith("***") else v)
         for k, v in new.items()
     }
+
+
+def drop_generated_key_copies(existing: dict[str, str], merged: dict[str, str]) -> None:
+    """Remove Hermes' generated copies of a provider key the user just removed.
+
+    A removed custom-style key would otherwise live on in .env under its
+    HERMES_CUSTOM_* name. Only exact-value copies go, so a different key that
+    another endpoint still uses is never touched."""
+    removed = {v for k, v in existing.items()
+               if k in SECRET_KEYS and v.strip() and not merged.get(k, "").strip()}
+    for key in list(merged):
+        if (GENERATED_SECRET_KEY_RE.fullmatch(key) and key.startswith(("HERMES_CUSTOM_", "HERMES_PROVIDER_"))
+                and merged[key].strip() and merged[key] in removed):
+            merged[key] = ""
 
 
 # ── Auth (cookie-based) ───────────────────────────────────────────────────────
@@ -1803,8 +1929,17 @@ class Gateway:
         self._exit_chain = 0
         self._last_exit_at: float | None = None
         self._started_monotonic: float | None = None
+        # Whether the operator wants a gateway running, independent of whether
+        # one currently is. v0.23.4 clients (kanban workers, dashboard Cron "Run
+        # now", named-profile Chat, a `hermes` command in the terminal) spawn
+        # their own unsupervised `gateway run --idle-exit` whenever none is
+        # running, and with a messaging channel enabled it never idles out —
+        # so after Stop the bot kept answering while Setup said "stopped".
+        # _stray_gateway_watcher() reconciles reality with this flag.
+        self.desired_running = False
 
     async def start(self, *, reset_budget: bool = True, write_config: bool = True):
+        self.desired_running = True
         if self.proc and self.proc.returncode is None:
             return True
         # A manual Start/Restart (or boot) grants a fresh crash-loop budget; the
@@ -1820,6 +1955,7 @@ class Gateway:
             env = build_hermes_env()
             if configured_model()[1] == "openai-codex" and not _codex_connected(allow_access_only=True):
                 self.state = "stopped"
+                self.desired_running = False
                 self.logs.append("[gateway] ChatGPT authorization is missing. Reconnect from Setup.")
                 return False
             model = configured_model()[0] or env.get("LLM_MODEL", "")
@@ -1865,11 +2001,13 @@ class Gateway:
             return True
         except Exception as e:
             self.state = "error"
+            self.desired_running = False
             self.logs.append(f"[error] Failed to start: {e}")
             return False
 
     async def stop(self):
         self._stopping = True
+        self.desired_running = False
         proc = self.proc
         if proc is not None:
             # The process may already have exited while its stdout is still
@@ -1935,6 +2073,7 @@ class Gateway:
         if rc == 0:
             self.state = "stopped"
             self.started_at = None
+            self.desired_running = False
             self.logs.append("[gateway] exited cleanly — stopped")
             return
         # Exit 78 = GATEWAY_FATAL_CONFIG_EXIT_CODE (gateway/restart.py): a
@@ -1947,8 +2086,15 @@ class Gateway:
         # crash-loop budget on the same error and bury the reason.
         if rc == 78:
             self.state = "crashed"
+            self.desired_running = False
+            # v0.23.4 adds new 78 sources: a profile claimed by another host
+            # ($HERMES_HOME/profiles_run_elsewhere/<profile>.json, e.g. from a
+            # restored desktop backup) and a WhatsApp passkey challenge, which
+            # cannot be completed from Railway, on a WhatsApp-only gateway.
             msg = ("[gateway] exited (code 78: fatal config) — not respawning. "
-                   "Fix the configuration, then Start the gateway.")
+                   "Check the Logs panel for the reason (an invalid platform or "
+                   "multiplexer config, a profile marked as running elsewhere, or a "
+                   "WhatsApp passkey challenge), fix it, then Start the gateway.")
             self.logs.append(msg)
             print(msg, flush=True)
             return
@@ -1977,6 +2123,7 @@ class Gateway:
         self._last_exit_at = now
         if len(self._recent_exits) > RESPAWN_MAX_IN_WIN or self._exit_chain > RESPAWN_MAX_CHAIN:
             self.state = "crashed"
+            self.desired_running = False
             if self._exit_chain > RESPAWN_MAX_CHAIN:
                 detail = (f"{self._exit_chain} short-lived exits in a row "
                           f"(each under {RESPAWN_CHAIN_UPTIME_S}s of uptime)")
@@ -2002,6 +2149,7 @@ class Gateway:
             return  # a manual Start already brought a live gateway back
         if not is_config_complete():
             self.state = "stopped"
+            self.desired_running = False
             self.logs.append("[gateway] restart skipped — provider/model not configured")
             return
         # Clear a pid file left stale by a hard crash (SIGKILL/OOM skips hermes'
@@ -2045,19 +2193,113 @@ class Gateway:
             except OSError:
                 pass
 
+    def serving_state(self) -> str | None:
+        """Hermes' own verdict for our live child, from gateway_state.json.
+
+        v0.23.4 publishes "running" (or "degraded" when some platform failed)
+        only once adapters are connected; until then the record says
+        "starting". Display only: a pid match against our live child is what
+        makes the file trustworthy here — never use it to decide a respawn
+        (it goes stale on a hard crash, see _supervise_respawn)."""
+        proc = self.proc
+        if proc is None or proc.returncode is not None:
+            return None
+        try:
+            record = json.loads((Path(HERMES_HOME) / "gateway_state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(record, dict) or record.get("pid") != proc.pid:
+            return None
+        state = record.get("gateway_state")
+        return state if isinstance(state, str) else None
+
     def status(self) -> dict:
         uptime = int(time.time() - self.started_at) if self.started_at and self.state == "running" else None
+        serving = self.serving_state() if self.state == "running" else None
+        # Process spawned is not bot answering: show "starting" until Hermes
+        # says it is serving, so a message sent during boot is not a surprise.
+        reported = "starting" if self.state == "running" and serving not in ("running", "degraded") else self.state
         return {
-            "state":    self.state,
+            "state":    reported,
+            "serving":  serving,
             "pid":      self.proc.pid if self.proc and self.proc.returncode is None else None,
             "uptime":   uptime,
             "restarts": self.restarts,
+            # A gateway this supervisor did not start currently holds the root
+            # pid record (see _stray_gateway_watcher); None when there is none.
+            "foreign_pid": self.foreign_pid,
         }
+
+    foreign_pid: int | None = None
 
 
 gw = Gateway()
 cfg_lock = asyncio.Lock()
 lifecycle_lock = asyncio.Lock()
+
+STRAY_GATEWAY_POLL_S = 10.0
+
+
+async def _reconcile_stray_gateway() -> None:
+    """One pass of the stray-gateway watcher (see Gateway.desired_running).
+
+    A gateway is "stray" when it holds the root pid record but is not our
+    child. Wanted running → Start: --replace displaces it and our supervised
+    gateway takes over, so a crash is respawned again. Not wanted → a plain
+    `hermes gateway stop`, which v0.23.4 refuses while a turn is in flight, so
+    a Cron "Run now" or Kanban job finishes first and the stop lands on a
+    later pass. Native dashboard Start/Stop/Restart update desired_running in
+    route_proxy, so the two UIs agree on what the operator asked for."""
+    if (preparation["state"] != "ready" or backup_lock.locked() or lifecycle_lock.locked()
+            or gw.state in ("starting", "stopping", "error")):
+        return  # maintenance, a lifecycle change or a pending respawn owns this moment
+    try:
+        pid = await asyncio.to_thread(_verified_root_gateway_pid)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return
+    ours = gw.proc.pid if gw.proc is not None and gw.proc.returncode is None else None
+    if pid is None or pid == ours:
+        gw.foreign_pid = None
+        return
+    gw.foreign_pid = pid
+    try:
+        if await _native_gateway_action_busy(pid):
+            return  # a native Start/Stop/Restart is still settling
+    except (OSError, RuntimeError, ValueError, httpx.HTTPError):
+        return
+    async with lifecycle_lock:
+        if gw.proc is not None and gw.proc.returncode is None:
+            return
+        if gw.desired_running:
+            if not is_config_complete():
+                return
+            msg = f"[gateway] taking over a gateway started outside Setup (pid {pid})"
+            gw.logs.append(msg)
+            print(msg, flush=True)
+            await gw.start(write_config=False)
+            return
+        rc, output = await _run_hermes_cli("gateway", "stop", timeout=GATEWAY_STOP_TIMEOUT)
+        if rc == 0:
+            msg = (f"[gateway] stopped a gateway started outside Setup (pid {pid}) "
+                   "because the gateway is stopped in Setup")
+            gw.foreign_pid = None
+        else:
+            msg = (f"[gateway] a gateway started outside Setup (pid {pid}) is busy; "
+                   "it will be stopped when its current work finishes")
+        if not gw.logs or gw.logs[-1] != msg:
+            gw.logs.append(msg)
+            print(msg, flush=True)
+
+
+async def _stray_gateway_watcher() -> None:
+    while True:
+        await asyncio.sleep(STRAY_GATEWAY_POLL_S)
+        try:
+            await _reconcile_stray_gateway()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the watcher must never die quietly
+            print(f"[gateway] stray-gateway check failed: {exc!r}", flush=True)
 
 # The admin server binds before volume preparation. Network-bound PM work must
 # not consume Railway's pre-bind health deadline or leave users without progress.
@@ -2095,11 +2337,15 @@ async def _prepare_hermes(mode: str) -> bool:
                        warnings=[], integrations=[], requires_restore=False)
     proc = None
     readers = []
+    failure_reason: list[str] = []
+    last_plain_line: list[str] = []
     try:
         proc = await asyncio.create_subprocess_exec(
             os.environ.get("HERMES_PYTHON", sys.executable),
             "-E", "-s", str(Path(__file__).parent / "template_helpers" / "prepare_hermes.py"), "--mode", mode,
-            env={**os.environ, "HERMES_HOME": HERMES_HOME},
+            env={**{k: v for k, v in os.environ.items()
+                    if k != CONFIG_BACKEND_KEY or v.strip().lower() in ("", "file")},
+                 "HERMES_HOME": HERMES_HOME},
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
@@ -2109,13 +2355,19 @@ async def _prepare_hermes(mode: str) -> bool:
                 line = raw.decode(errors="replace").rstrip()
                 print(f"[preparation] {line}", flush=True)
                 if not events:
+                    if line.strip():
+                        last_plain_line[:] = [line.strip()]
                     continue
                 try:
                     event = json.loads(line)
                 except ValueError:
+                    if line.strip():
+                        last_plain_line[:] = [line.strip()]
                     continue
                 if not isinstance(event, dict):
                     continue
+                if event.get("phase") == "failed" and event.get("message"):
+                    failure_reason.append(str(event["message"]))
                 for key in ("phase", "message", "integrations", "warnings"):
                     if key in event:
                         preparation[key] = event[key]
@@ -2126,7 +2378,14 @@ async def _prepare_hermes(mode: str) -> bool:
                    asyncio.create_task(drain(proc.stderr))]
         await asyncio.wait_for(asyncio.gather(proc.wait(), *readers), timeout=PREPARATION_TIMEOUT)
         if proc.returncode:
-            raise RuntimeError(f"Preparation exited {proc.returncode}. Check the deployment logs before retrying.")
+            # The worker reports why in its final "failed" event; keep that as
+            # the headline instead of burying it in the warnings list.
+            # A crash before any event (Hermes refusing to start, a traceback)
+            # leaves its explanation as the last plain line it printed.
+            reason = (failure_reason[-1] if failure_reason
+                      else last_plain_line[-1][:300] if last_plain_line
+                      else "Check the deployment logs before retrying.")
+            raise RuntimeError(f"Preparation stopped: {reason}")
         preparation.update(state="ready", phase="complete", message="Hermes preparation complete.")
         return True
     except asyncio.CancelledError:
@@ -2192,12 +2451,12 @@ class Dashboard:
                 # which would otherwise add ~30s to first startup (hermes >= v2026.5.16).
                 "--skip-build",
                 # NOTE: the embedded Chat tab (/api/pty + /api/ws + /api/events)
-                # is unconditionally enabled as of hermes v2026.6.5 — the old
-                # `--tui` flag was REMOVED from the dashboard subcommand. Passing
-                # it now aborts startup with "unrecognized arguments: --tui",
-                # which kills this subprocess and 503s the reverse proxy. The
-                # Dockerfile still pre-builds ui-tui/dist/ (via HERMES_TUI_DIR)
-                # so the PTY child spawns instantly on first chat connect.
+                # is unconditionally enabled since hermes v2026.6.5. `--tui` was
+                # removed then (aborting startup), and has been a hidden no-op
+                # back-compat flag since v2026.6.19 — it carries no meaning, so
+                # it is not passed. The image pre-builds the TUI bundle
+                # (HERMES_TUI_DIR) so the PTY child spawns instantly on first
+                # chat connect.
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 env=build_dashboard_env(),
@@ -2287,6 +2546,10 @@ def get_http_client() -> httpx.AsyncClient:
         _http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(30.0, connect=5.0),
             follow_redirects=False,
+            # Every call is loopback to the dashboard. With the default
+            # trust_env an HTTP(S)_PROXY / ALL_PROXY Railway variable would
+            # send them to that proxy, and every proxied page would fail.
+            trust_env=False,
         )
     return _http_client
 
@@ -2737,6 +3000,7 @@ async def api_config_put(request: Request):
                 for k, v in existing.items():
                     if k not in merged:
                         merged[k] = v
+                drop_generated_key_copies(existing, merged)
                 if not explicit_model and current_model:
                     merged["LLM_MODEL"] = current_model
                 if oauth_provider:
@@ -2986,7 +3250,23 @@ async def api_status(request: Request):
                          # when hermes' ESTOP sentinel is engaged — see
                          # estop_state() for why a green panel would otherwise
                          # be actively misleading.
-                         "paused": estop_state()})
+                         "paused": estop_state(),
+                         "run_elsewhere": _run_elsewhere_notice()})
+
+
+def _run_elsewhere_notice() -> str | None:
+    """Hermes' own explanation when the default profile is marked to run elsewhere.
+
+    v0.23.4 reads $HERMES_HOME/profiles_run_elsewhere/<profile>.json (written by
+    a plugin, so here it can only arrive inside a restored backup) and then
+    exits 78 before reading any config: the gateway is not respawned and the
+    reason would otherwise exist only in the Logs panel."""
+    try:
+        from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+        marker = run_elsewhere_for_home(Path(HERMES_HOME))
+        return marker.message() if marker is not None else None
+    except Exception:
+        return None
 
 
 async def api_estop_resume(request: Request):
@@ -3054,7 +3334,18 @@ NATIVE_GATEWAY_ACTIONS = ("gateway-start", "gateway-stop", "gateway-restart", "g
 NATIVE_GATEWAY_LIFECYCLE_PATHS = frozenset({
     "/api/gateway/start", "/api/gateway/stop", "/api/gateway/restart",
     "/api/gateway/migrate", "/api/gateway/drain", "/api/webhooks/enable",
+    # v0.23.4's "Move to a single Hermes" card (web_routers/backend_migration.py);
+    # in a container its plan reports unsupported, but apply/restore still stop
+    # and start gateways, so they share the lifecycle lock.
+    "/api/gateway/migrate/backends/apply", "/api/gateway/migrate/backends/restore",
 })
+# v0.23.4 dashboard restore/import routes (web_routers/ops.py, transfer.py).
+# They run `hermes import` with the gateway and dashboard live and skip
+# everything Setup → Backup does around a restore: the pre-restore safety
+# snapshot, stopping both children, the .env sanitising that keeps the
+# dashboard alive, pairing-dir consolidation and the restore-state record that
+# survives a redeploy. Refused here so a restore always takes the safe path.
+NATIVE_RESTORE_PATHS = frozenset({"/api/ops/import", "/api/ops/import-upload", "/api/ops/transfer/restore"})
 NATIVE_SETUP_WRITE_PATHS = frozenset({"/api/config", "/api/env", "/api/model/set"})
 NATIVE_GATEWAY_ONBOARDING_PATH = re.compile(r"/api/messaging/(?:telegram|whatsapp)/onboarding/[^/]+/apply")
 GATEWAY_STOP_TIMEOUT = 70.0
@@ -3137,9 +3428,14 @@ async def _stop_gateway_for_maintenance(*, dashboard_stopped: bool = False) -> N
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError("Gateway did not stop within its graceful shutdown limit. No restore or reload was started.")
-        rc, _ = await _run_hermes_cli("gateway", "stop", timeout=remaining)
+        # v0.23.4 refuses a non-interactive `gateway stop` while sessions are
+        # live (gateway_lifecycle_guards.refuse_while_sessions_live) unless
+        # told to interrupt them. This is a deliberate maintenance stop.
+        rc, output = await _run_hermes_cli("gateway", "stop", "--yes", timeout=remaining)
         if rc != 0:
-            raise RuntimeError("Native gateway stop failed. No restore or reload was started; check deployment logs.")
+            detail = " ".join(str(output or "").split())[-300:]
+            raise RuntimeError("Native gateway stop failed. No restore or reload was started"
+                               + (f": {detail}" if detail else "; check deployment logs."))
     # The native stop command may return after ten seconds while the gateway
     # continues draining. Exit zero alone is not authority to overwrite data.
     while await asyncio.to_thread(_verified_root_gateway_pid) is not None:
@@ -3258,6 +3554,35 @@ def _wjson(path: Path, data: dict):
         Path(tmp_name).unlink(missing_ok=True)
 
 
+# v0.23.4 serializes every pairing load→mutate→save behind an flock on
+# <pairing dir>/.lock (PairingStore._locked, gateway/pairing.py), because the
+# gateway, the dashboard and CLI processes all write the same JSON files. Our
+# unlocked read-modify-write raced them: an approval landing between our read
+# and our write was silently dropped. Take the same lock through hermes' own
+# helper so the semantics (reentrancy, holder stamp, timeout) stay identical.
+PAIRING_LOCK_TIMEOUT = 10.0
+
+
+@contextmanager
+def _pairing_store_lock(directory: Path):
+    from gateway.pairing import _dir_lock_holder
+    from hermes_cli.auth import _file_lock
+    with _file_lock(directory / ".lock", _dir_lock_holder(directory), PAIRING_LOCK_TIMEOUT,
+                    f"Timed out waiting for the pairing store lock ({directory})"):
+        yield
+
+
+async def _locked_pairing_change(directory: Path, change) -> Response:
+    """Run a sync pairing mutation under the store lock, off the event loop."""
+    def run():
+        with _pairing_store_lock(directory):
+            return change()
+    try:
+        return await asyncio.to_thread(run)
+    except TimeoutError as e:
+        return JSONResponse({"error": f"{e}. Retry in a moment."}, status_code=503)
+
+
 def _platforms(suffix: str) -> list[str]:
     d = pairing_dir()
     if not d.exists(): return []
@@ -3286,31 +3611,35 @@ async def api_pairing_approve(request: Request):
     if not platform or not code:
         return JSONResponse({"error": "platform and code required"}, status_code=400)
     store = pairing_dir()
-    pending_path = store / f"{platform}-pending.json"
-    approved_path = store / f"{platform}-approved.json"
-    try:
-        pending = _read_pairing_json(pending_path)
-        approved = _read_pairing_json(approved_path)
-    except (OSError, ValueError) as e:
-        return JSONResponse({"error": f"Could not read pairing data: {e}"}, status_code=500)
-    if code not in pending:
-        return JSONResponse({"error": "Code not found"}, status_code=404)
-    entry = pending[code]
-    user_id = (entry.get("user_id") or "").strip() if isinstance(entry, dict) else ""
-    if not user_id:
-        # Malformed/legacy entry without a user_id — leave it in pending (we
-        # haven't written the pop yet) rather than silently discarding it.
-        return JSONResponse({"error": "Pending entry has no user_id"}, status_code=422)
-    approved[user_id] = {"user_name": entry.get("user_name",""), "approved_at": time.time()}
-    # Approval must be durable before deleting the pending request. If the
-    # second write fails, a retry can finish cleanup without losing the grant.
-    try:
-        _wjson(approved_path, approved)
-        del pending[code]
-        _wjson(pending_path, pending)
-    except (OSError, ValueError) as e:
-        return JSONResponse({"error": f"Could not finish pairing approval; retry safely: {e}"}, status_code=500)
-    return JSONResponse({"ok": True})
+
+    def approve() -> Response:
+        pending_path = store / f"{platform}-pending.json"
+        approved_path = store / f"{platform}-approved.json"
+        try:
+            pending = _read_pairing_json(pending_path)
+            approved = _read_pairing_json(approved_path)
+        except (OSError, ValueError) as e:
+            return JSONResponse({"error": f"Could not read pairing data: {e}"}, status_code=500)
+        if code not in pending:
+            return JSONResponse({"error": "Code not found"}, status_code=404)
+        entry = pending[code]
+        user_id = (entry.get("user_id") or "").strip() if isinstance(entry, dict) else ""
+        if not user_id:
+            # Malformed/legacy entry without a user_id — leave it in pending (we
+            # haven't written the pop yet) rather than silently discarding it.
+            return JSONResponse({"error": "Pending entry has no user_id"}, status_code=422)
+        approved[user_id] = {"user_name": entry.get("user_name",""), "approved_at": time.time()}
+        # Approval must be durable before deleting the pending request. If the
+        # second write fails, a retry can finish cleanup without losing the grant.
+        try:
+            _wjson(approved_path, approved)
+            del pending[code]
+            _wjson(pending_path, pending)
+        except (OSError, ValueError) as e:
+            return JSONResponse({"error": f"Could not finish pairing approval; retry safely: {e}"}, status_code=500)
+        return JSONResponse({"ok": True})
+
+    return await _locked_pairing_change(store, approve)
 
 
 async def api_pairing_deny(request: Request):
@@ -3319,18 +3648,23 @@ async def api_pairing_deny(request: Request):
     except Exception: return JSONResponse({"error": "Invalid JSON"}, status_code=400)
     if err := guard(request): return err
     platform, code = body.get("platform",""), body.get("code","").strip()
-    p = pairing_dir() / f"{platform}-pending.json"
-    try:
-        pending = _read_pairing_json(p)
-    except (OSError, ValueError) as e:
-        return JSONResponse({"error": f"Could not read pairing data: {e}"}, status_code=500)
-    if code in pending:
-        del pending[code]
+    store = pairing_dir()
+
+    def deny() -> Response:
+        p = store / f"{platform}-pending.json"
         try:
-            _wjson(p, pending)
+            pending = _read_pairing_json(p)
         except (OSError, ValueError) as e:
-            return JSONResponse({"error": f"Could not deny pairing request: {e}"}, status_code=500)
-    return JSONResponse({"ok": True})
+            return JSONResponse({"error": f"Could not read pairing data: {e}"}, status_code=500)
+        if code in pending:
+            del pending[code]
+            try:
+                _wjson(p, pending)
+            except (OSError, ValueError) as e:
+                return JSONResponse({"error": f"Could not deny pairing request: {e}"}, status_code=500)
+        return JSONResponse({"ok": True})
+
+    return await _locked_pairing_change(store, deny)
 
 
 async def api_pairing_approved(request: Request):
@@ -3458,34 +3792,63 @@ async def api_pairing_revoke(request: Request):
     platform, uid = body.get("platform",""), body.get("user_id","")
     if not platform or not uid:
         return JSONResponse({"error": "platform and user_id required"}, status_code=400)
-    p = pairing_dir() / f"{platform}-approved.json"
-    try:
-        approved = _read_pairing_json(p)
-        matching = _pairing_matching_ids(platform, approved, uid)
-        if not matching:
-            return JSONResponse({"error": "Pairing approval no longer exists"}, status_code=404)
-        blockers, advisories = _pairing_revoke_grants(platform, uid)
-    except (OSError, ValueError, ImportError) as e:
-        return JSONResponse({"error": f"Could not verify pairing access safely: {e}"}, status_code=500)
-    if blockers:
-        return JSONResponse(
-            {"error": f"Access may also be granted by {', '.join(blockers)}. Remove that rule in "
-                      "Hermes settings or Railway variables, restart the gateway, then revoke the pairing approval."},
-            status_code=409,
-        )
-    for approved_id in matching:
-        del approved[approved_id]
-    try:
-        _wjson(p, approved)
-    except (OSError, ValueError) as e:
-        return JSONResponse({"error": f"Could not revoke pairing approval: {e}"}, status_code=500)
-    result = {"ok": True, "scope": "pairing"}
-    if advisories:
-        result["warning"] = (
-            "Pairing approval removed. Other access rules may still apply through "
-            + ", ".join(advisories) + "."
-        )
-    return JSONResponse(result)
+    store = pairing_dir()
+
+    def revoke() -> Response:
+        p = store / f"{platform}-approved.json"
+        try:
+            approved = _read_pairing_json(p)
+            matching = _pairing_matching_ids(platform, approved, uid)
+            if not matching:
+                return JSONResponse({"error": "Pairing approval no longer exists"}, status_code=404)
+            blockers, advisories = _pairing_revoke_grants(platform, uid)
+        except (OSError, ValueError, ImportError) as e:
+            return JSONResponse({"error": f"Could not verify pairing access safely: {e}"}, status_code=500)
+        if blockers:
+            return JSONResponse(
+                {"error": f"Access may also be granted by {', '.join(blockers)}. Remove that rule in "
+                          "Hermes settings or Railway variables, restart the gateway, then revoke the pairing approval."},
+                status_code=409,
+            )
+        # v0.23.4's PairingStore.revoke() also invalidates the user's pending
+        # codes: an unexpired code issued before the revoke would otherwise
+        # re-grant access on approval without a fresh request. Written before
+        # the approved record (as upstream does) so a failed write leaves the
+        # revoke retryable. An unreadable pending file is reset, matching
+        # upstream: nothing can tell which codes in it belong to this user.
+        from gateway.pairing import _user_ids_match
+        pending_path = store / f"{platform}-pending.json"
+        try:
+            pending = _read_pairing_json(pending_path)
+            readable = True
+        except ValueError:
+            pending, readable = {}, False
+        except OSError as e:
+            return JSONResponse({"error": f"Could not read pending pairing requests: {e}"}, status_code=500)
+        stale = [code for code, entry in pending.items()
+                 if isinstance(entry, dict) and _user_ids_match(platform, str(entry.get("user_id", "")), uid)]
+        for code in stale:
+            del pending[code]
+        try:
+            if stale or not readable:
+                if not readable:
+                    print(f"[pairing] revoke {platform}:{uid}: {pending_path.name} unreadable; "
+                          "discarding all pending codes", flush=True)
+                _wjson(pending_path, pending)
+            for approved_id in matching:
+                del approved[approved_id]
+            _wjson(p, approved)
+        except (OSError, ValueError) as e:
+            return JSONResponse({"error": f"Could not revoke pairing approval: {e}"}, status_code=500)
+        result = {"ok": True, "scope": "pairing"}
+        if advisories:
+            result["warning"] = (
+                "Pairing approval removed. Other access rules may still apply through "
+                + ", ".join(advisories) + "."
+            )
+        return JSONResponse(result)
+
+    return await _locked_pairing_change(store, revoke)
 
 
 # ── Backup & Restore ─────────────────────────────────────────────────────────
@@ -3793,7 +4156,8 @@ def _sweep_stale_backup_tmpdirs() -> None:
     # older cannot still be in flight.
     cutoff = time.time() - 3600
     try:
-        for partial in BACKUP_DIR.glob(".pre-restore-*.partial"):
+        for partial in [*BACKUP_DIR.glob(".pre-restore-*.partial"), *BACKUP_DIR.glob(".pre-upgrade-*.partial"),
+                        *BACKUP_DIR.glob(".pre-upgrade-*.db.tmp")]:
             try:
                 if partial.stat().st_mtime < cutoff:
                     partial.unlink(missing_ok=True)
@@ -3804,69 +4168,26 @@ def _sweep_stale_backup_tmpdirs() -> None:
         pass
 
 
-# Mirrors hermes' own _EXCLUDED_DIRS (hermes_cli/backup.py, re-verified
-# byte-identical at v2026.9.21) so _live_db_names() can never demand a database
-# hermes deliberately skips. That direction matters: a false "incomplete" ABORTS
-# a restore, which is strictly worse than the gap it closes. Re-check this
-# against upstream on a bump — and check _BACKUP_EXCLUDED_ROOT_DIRS below too,
-# because upstream now has TWO exclusion mechanisms, not one.
-_BACKUP_EXCLUDED_DIRS = {
-    "hermes-agent", "__pycache__", ".git", "node_modules", "backups",
-    "checkpoints", ".venv", "venv", "site-packages",
-    ".cache", ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-    # Added upstream in v2026.8.27: quick/pre-update state snapshots and the two
-    # live browser-profile dirs (Chromium holds their SQLite files locked).
-    "state-snapshots", "browser-profiles", "browser-profile",
-}
-
-# v2026.9.11 added a SECOND mechanism upstream (_EXCLUDED_ROOT_DIRS +
-# _in_excluded_root_dir in hermes_cli/backup.py): three trees skipped ONLY at the
-# top of HERMES_HOME (and at profiles/<name>/), holding machine-scoped bulk data
-# the new local-model runtime downloads — GGUF weights, llama.cpp binaries and a
-# managed Node install, which upstream's own comment calls "routinely tens to
-# hundreds of GB". Root-scoped, not flat: a skills/foo/models/ directory is still
-# backed up, so mirroring these into _BACKUP_EXCLUDED_DIRS would over-exclude.
-# Without this mirror a *.db under any of the three is demanded by
-# _live_db_names() while `hermes backup` deliberately omits it, and the resulting
-# false "incomplete" ABORTS a restore.
-_BACKUP_EXCLUDED_ROOT_DIRS = {"models", "runtimes", "node", "installs", "tools"}
-
-# v2026.9.21 added backup-only exclusions that are root-scoped for the same
-# reason as the runtime trees above. browser_profiles is Browser Use CLI's live
-# Chromium user-data dir (locked SQLite + credentials); a skill's own nested
-# browser_profiles/ remains user data and must still be archived.
-_BACKUP_EXCLUDED_BACKUP_ROOT_DIRS = {"browser_profiles"}
-
-# cache/ now mixes regenerable scratch/catalog/browser data with durable media
-# delivered to or received from users and the grounded-citations evidence
-# ledger. Hermes archives ONLY these subdirs at the root of each profile home.
-# This mirror is deliberately positive: adding "cache" to the flat exclusions
-# would silently drop the durable directories too.
-_BACKUP_KEPT_CACHE_SUBDIRS = {
-    "images", "audio", "videos", "documents", "screenshots", "citations", "generated",
-}
+# Which files `hermes backup` archives is decided by hermes' own walk policy
+# (hermes_cli/backup.py: _EXCLUDED_DIRS, _in_excluded_root_dir, _should_exclude
+# and the backup-staging pruner). _live_db_names() must agree with it exactly:
+# a database we demand that hermes deliberately skips turns into a false
+# "incomplete" that ABORTS a restore. This used to be a hand-kept mirror of four
+# constant sets; every bump grew another mechanism, and v0.23.4 added three at
+# once (runtime/provider-plugins snapshots, root-level secret caches and bridge
+# logs, plus .hermes-backup-stage-<hex> staging dirs) — so it now calls the
+# upstream predicates directly. build_hermes_image.py imports them at build
+# time, so a rename upstream fails the image build rather than a restore.
+def _hermes_backup_policy():
+    from hermes_cli import backup as hermes_backup
+    from hermes_cli.backup_staging import is_backup_staging
+    return hermes_backup, is_backup_staging
 
 
 def _in_excluded_root_dir(rel: Path) -> bool:
-    """Mirror of hermes' `_in_excluded_root_dir`: profile-home roots only.
-
-    `rel` is the path relative to HERMES_HOME, filename included — same shape
-    upstream passes. Strip ``profiles/<name>`` first so the same rules apply to
-    both the default home and every named profile without over-excluding a
-    nested skill/project directory that happens to use one of these names.
-    """
-    parts = rel.parts
-    if len(parts) >= 3 and parts[0] == "profiles":
-        parts = parts[2:]
-    if not parts:
-        return False
-    if parts[0] in _BACKUP_EXCLUDED_ROOT_DIRS or parts[0] in _BACKUP_EXCLUDED_BACKUP_ROOT_DIRS:
-        return True
-    return (
-        parts[0] == "cache"
-        and len(parts) >= 2
-        and parts[1] not in _BACKUP_KEPT_CACHE_SUBDIRS
-    )
+    """Hermes' own profile-root exclusion (`rel` is HERMES_HOME-relative)."""
+    hermes_backup, _ = _hermes_backup_policy()
+    return hermes_backup._in_excluded_root_dir(rel)
 
 
 def _live_db_names() -> set[str]:
@@ -3887,27 +4208,31 @@ def _live_db_names() -> set[str]:
     root = Path(HERMES_HOME)
     if not root.is_dir():
         raise OSError(f"Hermes home is not a readable directory: {root}")
+    hermes_backup, is_backup_staging = _hermes_backup_policy()
     found: set[str] = set()
 
     def scan_error(error: OSError) -> None:
         raise error
 
-    # Match upstream's os.walk(followlinks=False) and directory pruning. onerror
-    # is mandatory: its default silently skips unreadable trees, which could
+    # Same walk as hermes' _iter_backup_files (os.walk(followlinks=False), the
+    # root-only hermes-agent carve-out, profile-root trees, staging dirs), but
+    # read-only: its own pruner also reclaims stale staging dirs. onerror is
+    # mandatory: its default silently skips unreadable trees, which could
     # certify a partial safety snapshot as complete.
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=scan_error):
         rel_dir = Path(dirpath).relative_to(root)
         is_root = rel_dir == Path(".")
         dirnames[:] = [
             name for name in dirnames
-            if (name not in _BACKUP_EXCLUDED_DIRS or (name == "hermes-agent" and not is_root))
-            and not _in_excluded_root_dir(rel_dir / name)
+            if (name not in hermes_backup._EXCLUDED_DIRS or (name == "hermes-agent" and not is_root))
+            and not hermes_backup._in_excluded_root_dir(rel_dir / name)
+            and not is_backup_staging(Path(dirpath) / name)
         ]
         for name in filenames:
             if not name.endswith(".db"):
                 continue
             rel = rel_dir / name
-            if _in_excluded_root_dir(rel):
+            if hermes_backup._should_exclude(rel):
                 continue
             path = root / rel
             if stat.S_ISREG(path.lstat().st_mode):
@@ -4256,11 +4581,51 @@ async def api_backup_download(request: Request) -> Response:
 async def api_backup_snapshots(request: Request) -> Response:
     if err := guard(request): return err
     out = []
+    pre_upgrade = _pre_upgrade_archive()
+    pre_upgrade_inode = None
+    if pre_upgrade is not None:
+        st = pre_upgrade.stat()
+        pre_upgrade_inode = (st.st_dev, st.st_ino)
     if BACKUP_DIR.exists():
         for p in sorted(BACKUP_DIR.glob("pre-restore-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True):
             st = p.stat()
+            if (st.st_dev, st.st_ino) == pre_upgrade_inode:
+                continue  # the automatic pre-upgrade backup's alias for older releases' Setup
             out.append({"name": p.name, "size": st.st_size, "created_at": st.st_mtime})
     return JSONResponse({"snapshots": out})
+
+
+def _pre_upgrade_archive() -> Path | None:
+    from template_helpers.pre_upgrade_backup import ARCHIVE_RE, read_record
+    record = read_record(HERMES_HOME) or {}
+    name = record.get("file")
+    if not isinstance(name, str) or not ARCHIVE_RE.match(name):
+        return None
+    path = BACKUP_DIR / name
+    return path if path.is_file() else None
+
+
+async def api_backup_pre_upgrade(request: Request) -> Response:
+    """The automatic pre-upgrade backup record shown on the Backup page."""
+    if err := guard(request): return err
+    from template_helpers.pre_upgrade_backup import read_record
+    record = read_record(HERMES_HOME)
+    if not record:
+        return JSONResponse({"backup": None})
+    archive = _pre_upgrade_archive()
+    keys = ("status", "to", "from", "started_at", "finished_at", "size", "files", "databases",
+            "missing_databases", "warnings", "reason", "needed_bytes", "free_bytes")
+    return JSONResponse({"backup": {**{k: record.get(k) for k in keys},
+                                    "available": archive is not None,
+                                    "name": archive.name if archive else None}})
+
+
+async def api_backup_pre_upgrade_download(request: Request) -> Response:
+    if err := guard(request): return err
+    archive = _pre_upgrade_archive()
+    if archive is None:
+        return Response("Not Found", status_code=404, media_type="text/plain")
+    return FileResponse(archive, filename=archive.name, media_type="application/zip")
 
 
 async def api_backup_snapshot_download(request: Request) -> Response:
@@ -4393,6 +4758,8 @@ async def api_backup_restore(request: Request) -> Response:
             preparation.update(state="running", phase="restore", message="Stopping Hermes before import…")
             # Close native lifecycle admission before stopping the real root
             # gateway. A detached native restart may not be self.proc.
+            gateway_was_running = (gw.state == "starting" or (gw.proc is not None and gw.proc.returncode is None)
+                                   or await asyncio.to_thread(_verified_root_gateway_pid) is not None)
             try:
                 dashboard_stopped = await dash.stop()
                 _codex_session = None  # native device workers stopped with the dashboard
@@ -4415,6 +4782,37 @@ async def api_backup_restore(request: Request) -> Response:
                 return JSONResponse({"error": str(exc)}, status_code=503)
             preparation.update(state="running", phase="restore", message="Importing backup; Hermes is stopped…")
             rc, output = await _run_hermes_cli("import", str(upload_path), "--force")
+            if rc != 0 and "Import refused; no files restored" in output:
+                # v0.23.4 runs the import under exclusive maintenance and
+                # refuses while another Hermes process (e.g. a client-spawned
+                # gateway) still holds the home. Stop again and retry once.
+                print("[restore] import refused before writing; stopping Hermes again and retrying once", flush=True)
+                try:
+                    await _stop_gateway_for_maintenance(dashboard_stopped=True)
+                    rc, output = await _run_hermes_cli("import", str(upload_path), "--force")
+                except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                    output = f"{output}\n{exc}"
+            if rc != 0 and _import_changed_nothing(rc, output):
+                # Nothing was written, so the live home is exactly as it was:
+                # put the previous state back instead of latching
+                # requires_restore, which would keep Hermes off until an
+                # operator restored a snapshot that is identical to it.
+                _write_restore_state(pending_restore)
+                preparation.update(previous_preparation)
+                restarted = previous_preparation["state"] == "ready" and not previous_preparation.get("requires_restore")
+                if restarted:
+                    if await dash.start() is False:
+                        preparation.update(state="failed", phase="failed", requires_restore=False,
+                                           message="Nothing was restored, but Dashboard could not restart. Retry preparation after checking deployment logs.")
+                    elif gateway_was_running and is_config_complete():
+                        await gw.start(write_config=False)
+                reason = next((line.strip() for line in output.splitlines()
+                               if "Import refused" in line or "Error:" in line), "Hermes refused the archive.")
+                return JSONResponse(
+                    {"error": f"Nothing was changed — Hermes refused the import before restoring any file. {reason}",
+                     "output": output[-2000:]},
+                    status_code=409,
+                )
             if rc != 0:
                 preparation.update(state="failed", phase="failed", requires_restore=True,
                                    message="Restore did not finish. Restore the pre-restore safety snapshot before starting Hermes.")
@@ -4450,6 +4848,21 @@ async def api_backup_restore(request: Request) -> Response:
             if preparation["phase"] == "safety_backup":
                 preparation.update(previous_preparation)
             upload_path.unlink(missing_ok=True)
+
+
+def _import_changed_nothing(rc: int, output: str) -> bool:
+    """True when `hermes import` provably exited before writing any file.
+
+    Only hermes' own explicit messages count (hermes_cli/backup.py run_import):
+    the exclusive-maintenance refusal, the pre-extract integrity check, and the
+    validation errors printed before "Backup contains N files". A timeout or a
+    crash proves nothing, so those still latch requires_restore."""
+    if rc in (124, 127) or rc == 0:
+        return False
+    if "Import refused; no files restored" in output or "nothing was restored" in output:
+        return True
+    return "Backup contains" not in output and any(
+        line.startswith("Error: ") for line in output.splitlines())
 
 
 # ── Reverse proxy → Hermes dashboard ──────────────────────────────────────────
@@ -4532,9 +4945,17 @@ IMMUTABLE_INSTALL_WARNING_JS = (
     '}catch(e){}return f.apply(this,arguments);};})();</script>'
 )
 
-# Cookie names hermes' dashboard-auth sessions use. Stripped from inbound
-# requests so a stale browser copy can never shadow the session we hold.
-HERMES_SESSION_COOKIE_PREFIX = "__Host-hermes_session"
+# Cookie names hermes' dashboard-auth sessions use, in every variant hermes
+# writes: bare (plain HTTP), __Host- (HTTPS) and __Secure- (HTTPS behind a
+# forwarded prefix). Stripped from inbound requests so a stale browser copy can
+# never shadow the session we hold.
+HERMES_SESSION_COOKIE_RE = re.compile(r"(?:__Host-|__Secure-)?hermes_session")
+
+# Request headers the HTTP proxy drops on top of HOP_BY_HOP. v0.23.4's cookie
+# reader names the session cookie from the request shape: a forwarded prefix
+# turns __Host- into __Secure-, which would no longer match the session we
+# minted. The dashboard is mounted at "/" here, so a prefix is never genuine.
+PROXY_DROPPED_REQUEST_HEADERS = HOP_BY_HOP | {"x-forwarded-prefix"}
 
 
 class HermesSession:
@@ -4580,9 +5001,18 @@ class HermesSession:
     async def _login(self) -> bool:
         user, password = hermes_dashboard_credentials()
         try:
+            # v0.23.4's dashboard_auth/cookies._read_with_fallback reads ONLY the
+            # __Host- cookie name on a request it sees as HTTPS, and it sees one
+            # whenever the request carries X-Forwarded-Proto: https — which every
+            # browser request through Railway's edge does, via this proxy. A
+            # login over plain loopback HTTP mints bare names, so every proxied
+            # page 401'd into DASHBOARD_AUTH_FAILED_HTML. Mint the session for
+            # the HTTPS shape: plain-HTTP reads (local Docker, no edge) still
+            # accept every variant, so this works on both.
             resp = await get_http_client().post(
                 f"{HERMES_DASHBOARD_URL}/auth/password-login",
                 json={"provider": "basic", "username": user, "password": password},
+                headers={"x-forwarded-proto": "https"},
             )
         except httpx.RequestError as e:
             print(f"[dashboard-auth] login request failed: {e!r}", flush=True)
@@ -4612,7 +5042,7 @@ def _merge_session_cookie(header: str | None, session: dict[str, str]) -> str:
     """Replace any inbound hermes session cookies with the ones we hold."""
     kept = [
         part.strip() for part in (header or "").split(";")
-        if part.strip() and not part.strip().startswith(HERMES_SESSION_COOKIE_PREFIX)
+        if part.strip() and not HERMES_SESSION_COOKIE_RE.match(part.strip())
     ]
     kept.extend(f"{k}={v}" for k, v in session.items())
     return "; ".join(kept)
@@ -4683,7 +5113,7 @@ async def _proxy_to_dashboard(request: Request) -> Response:
 
     req_headers = {
         k: v for k, v in request.headers.items()
-        if k.lower() not in HOP_BY_HOP
+        if k.lower() not in PROXY_DROPPED_REQUEST_HEADERS
     }
     body = await request.body()
 
@@ -4787,6 +5217,13 @@ async def route_root(request: Request) -> Response:
 async def route_proxy(request: Request) -> Response:
     """Catch-all: forward any unmatched path to the Hermes dashboard."""
     if err := guard(request): return err
+    if request.method == "POST" and request.url.path in NATIVE_RESTORE_PATHS:
+        return JSONResponse(
+            {"detail": "On this Railway template, restore backups from Setup → Backup & Restore "
+                       "(/setup). It takes a safety snapshot and stops Hermes first.",
+             "error": "use_setup_restore"},
+            status_code=409,
+        )
     settings_write = request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path in NATIVE_SETUP_WRITE_PATHS
     lifecycle_change = request.method == "POST" and (
         request.url.path in NATIVE_GATEWAY_LIFECYCLE_PATHS
@@ -4800,7 +5237,13 @@ async def route_proxy(request: Request) -> Response:
         # action registry before stopping Dashboard and touching user state.
         async with lifecycle_lock:
             if err := guard(request): return err
-            return await _proxy_to_dashboard(request)
+            response = await _proxy_to_dashboard(request)
+            if response.status_code < 400:
+                if request.url.path in ("/api/gateway/start", "/api/gateway/restart"):
+                    gw.desired_running = True
+                elif request.url.path == "/api/gateway/stop":
+                    gw.desired_running = False
+            return response
     # Leave a trail when an in-container install runs: the browser already got
     # the confirm() from IMMUTABLE_INSTALL_WARNING_JS, but this is the only
     # record in `railway logs` explaining why a provider works now and breaks
@@ -4826,6 +5269,66 @@ async def route_setup_404(request: Request) -> Response:
 
 
 # ── App lifecycle ─────────────────────────────────────────────────────────────
+# The first boot of a new Hermes release over existing data takes one automatic
+# backup BEFORE any Hermes code runs (template_helpers/pre_upgrade_backup.py,
+# stdlib only, `python -I -S`): the preparation worker below migrates config
+# and the children migrate state.db, and an older release cannot take either
+# back. The archive is hermes' own backup format, so Setup → Backup & Restore
+# restores it on the old release and the new one. A large volume can take a
+# while; /setup and /health stay up and show progress meanwhile.
+PRE_UPGRADE_BACKUP_TIMEOUT = 6 * 3600
+PRE_UPGRADE_SCRIPT = Path(__file__).parent / "template_helpers" / "pre_upgrade_backup.py"
+
+
+async def _run_pre_upgrade_backup() -> None:
+    if not HERMES_VERSION:
+        return
+    preparation.update(state="running", phase="pre_upgrade_backup",
+                       message="Checking whether an automatic pre-upgrade backup is needed…")
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-S", str(PRE_UPGRADE_SCRIPT), "--home", HERMES_HOME, "--target", HERMES_VERSION,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+    )
+
+    async def drain():
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode(errors="replace").rstrip()
+            print(f"[pre-upgrade-backup] {line}", flush=True)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("message"):
+                preparation["message"] = str(event["message"])
+
+    try:
+        await asyncio.wait_for(asyncio.gather(proc.wait(), drain()), timeout=PRE_UPGRADE_BACKUP_TIMEOUT)
+    except asyncio.TimeoutError:
+        print("[pre-upgrade-backup] timed out; continuing without it", flush=True)
+    finally:
+        await _terminate_process_group(proc)
+    if proc.returncode not in (0, None):
+        print(f"[pre-upgrade-backup] exited {proc.returncode}; continuing the upgrade", flush=True)
+
+
+def _pre_upgrade_warning() -> str | None:
+    """A Setup warning when this upgrade's automatic backup is missing or partial."""
+    from template_helpers.pre_upgrade_backup import read_record
+    record = read_record(HERMES_HOME)
+    if not record or record.get("to") != HERMES_VERSION:
+        return None
+    status = record.get("status")
+    if status == "skipped":
+        return ("No automatic pre-upgrade backup was made: the volume did not have enough free space. "
+                "Going back to the previous release would need a backup you made yourself.")
+    if status == "failed":
+        return f"The automatic pre-upgrade backup failed ({record.get('reason')}). See Backup & Restore."
+    if status == "incomplete":
+        return "The automatic pre-upgrade backup is missing some files. See Backup & Restore for details."
+    return None
+
+
 async def _initialize_hermes(mode: str = "startup"):
     async with backup_lock, lifecycle_lock:
         try:
@@ -4840,9 +5343,29 @@ async def _initialize_hermes(mode: str = "startup"):
                 return
             if pending:
                 mode = "restore"
+            if mode == "startup":
+                try:
+                    await _run_pre_upgrade_backup()
+                except (OSError, ValueError) as exc:
+                    print(f"[pre-upgrade-backup] could not run: {exc}; continuing the upgrade", flush=True)
             async with cfg_lock:
+                # The preparation worker runs Hermes code, and Hermes loads
+                # $HERMES_HOME/.env into its own environment (override=True).
+                # A forbidden key there must be gone BEFORE that: e.g.
+                # HERMES_CONFIG_BACKEND=remote makes the worker exit with
+                # "Hermes does not start without its remote config". Also
+                # covers an .env a restore just imported.
+                _sanitize_env_file()
                 if not await _prepare_hermes(mode):
                     return
+                if HERMES_VERSION:
+                    from template_helpers.pre_upgrade_backup import mark_prepared
+                    try:
+                        mark_prepared(HERMES_HOME, HERMES_VERSION)
+                    except OSError as exc:
+                        print(f"[pre-upgrade-backup] could not record the prepared release: {exc}", flush=True)
+                if warning := _pre_upgrade_warning():
+                    preparation["warnings"] = [*preparation.get("warnings", []), warning]
                 _sanitize_env_file()
                 _consolidate_pairing_dirs()
                 if pending:
@@ -4869,9 +5392,12 @@ async def lifespan(app):
         print(f"[backup-job] could not reconcile jobs at boot: {exc}", flush=True)
     preparation.update(state="running", phase="starting", message="Preparing Hermes…")
     _preparation_task = asyncio.create_task(_initialize_hermes())
+    watcher = asyncio.create_task(_stray_gateway_watcher())
     try:
         yield
     finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
         if _preparation_task is not None:
             _preparation_task.cancel()
             await asyncio.gather(_preparation_task, return_exceptions=True)
@@ -4890,9 +5416,9 @@ async def lifespan(app):
 
 
 # ── WebSocket reverse proxy ──────────────────────────────────────────────────
-# The hermes dashboard exposes several WebSocket endpoints when started with
-# --tui. The browser SPA opens these and they must flow through our reverse
-# proxy. /api/pub is opened only by the PTY child against loopback and is
+# The hermes dashboard exposes several WebSocket endpoints for its embedded
+# Chat, console and plugins. The browser SPA opens these and they must flow
+# through our reverse proxy. /api/pub is opened only by the PTY child against loopback and is
 # intentionally NOT proxied — exposing it would let an authed user spam events
 # into channels. It lives at /api/pub (not under /api/plugins/), so the plugin
 # prefix route below does not match it.
@@ -4932,10 +5458,13 @@ HERMES_WS_MAX_BYTES = 384 * 1024 * 1024
 
 # RFC 6455 reserves 1005/1006/1015 for local reporting; an endpoint must never
 # put them on the wire. Uvicorn sends 1012 while the dashboard shuts down for a
-# service restart, but Hermes' current SPA reconnects on 1001/1006 and treats a
-# clean 1012 as a finished Chat. Normalize all of those restart/abrupt-loss
-# cases to 1001 (server going away). Valid application codes such as 4410 (PTY
-# exited) still pass through unchanged.
+# service restart. The v2026.9.x SPA treated a clean 1012 as a finished Chat;
+# v0.23.4's events/sidecar clients reconnect on 1012 too (web/src/lib/
+# events-reconnect.ts), but a PTY tab still only resumes on 1001/1006, and an
+# already-open page may be the older bundle until reloaded. Normalizing all of
+# these restart/abrupt-loss cases to 1001 (server going away) is correct for
+# every version. Valid application codes such as 4410 (PTY exited) still pass
+# through unchanged.
 _WS_CLOSE_CODES_REQUIRING_BROWSER_RECONNECT = frozenset({1005, 1006, 1012, 1015})
 
 
@@ -5045,6 +5574,11 @@ async def ws_proxy(websocket: WebSocket) -> None:
             ping_timeout=None,
             # hermes -> us leg: the narrower hop, 1 MiB by default.
             max_size=HERMES_WS_MAX_BYTES,
+            # websockets >= 15 honours HTTP(S)_PROXY by default (proxy=True);
+            # this hop is loopback and must never leave the container.
+            proxy=None,
+            # Loopback: per-message deflate only burns CPU on PTY/Chat frames.
+            compression=None,
             # Don't forward client cookies/headers — hermes WS auth is
             # purely token-based via the URL, and forwarding random
             # headers risks future upstream surprises.
@@ -5144,6 +5678,8 @@ routes = [
     Route("/setup/api/backup/download",         api_backup_download),
     Route("/setup/api/backup/restore",          api_backup_restore,  methods=["POST"]),
     Route("/setup/api/backup/snapshots",        api_backup_snapshots),
+    Route("/setup/api/backup/pre-upgrade",      api_backup_pre_upgrade),
+    Route("/setup/api/backup/pre-upgrade/download", api_backup_pre_upgrade_download),
     Route("/setup/api/backup/snapshots/{name}", api_backup_snapshot_download),
 
     # /setup/* typos return a real 404 — not a silent proxy fallthrough.

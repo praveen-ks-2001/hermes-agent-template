@@ -11,6 +11,37 @@ release.
 
 ---
 
+## release/v0.23.4/1 — November 28, 2026
+**Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**
+
+### Hermes update
+- Hermes Agent v0.22.2 → v0.23.4.
+- Before v0.23.4 first starts on an existing volume, the template saves an automatic backup of your data. Setup → Backup & Restore shows it with a Download button and the steps to go back to v0.22.2; v0.22.2 refuses upgraded data, so going back means restoring this backup there.
+- Chat in the dashboard and `hermes` commands in its terminal now need the bot running: while it is stopped in Setup, they don't start.
+- FAL image generation and the Office documents skill work on first use without installing packages; `hermes` is available in `railway ssh` login shells.
+- GitHub Copilot moved out of Hermes into a plugin. Setup no longer offers it; existing Copilot setups keep working, and Hermes installs the plugin for them.
+- Hermes now always offers the bot a web browser, which needs a cloud browser on Railway: browsing stays off until a Browserbase or Browser Use key is saved in Setup → Tools.
+- A chat interrupted by a crash or forced restart stays paused until someone sends `/discard`. A WhatsApp-only bot stops if WhatsApp asks for a passkey check, which can't be completed on Railway.
+- Hermes no longer deletes ended chats older than 90 days unless you turn session pruning on; the dashboard's "Move to a single Hermes" card does not apply to Railway.
+
+### Changes to support upstream updates
+- The dashboard, Chat and Kanban sign in correctly behind Railway's HTTPS edge with v0.23.4's stricter session cookies.
+- Stop in Setup now really stops the bot: a gateway Hermes starts on its own while the bot is stopped (Cron "Run now", Kanban, a terminal command) is stopped once idle, and taken over when the bot should be running.
+- Restore and Apply dependencies stop the bot even mid-conversation. A restore that Hermes refuses before changing anything leaves the bot running instead of blocking it.
+- A settings migration that stops partway, or a config written by a newer Hermes, no longer keeps the bot offline; Setup shows a warning and the real reason for any failure.
+- Restores started from the Hermes dashboard's own import buttons are blocked; use Setup → Backup & Restore, which takes a safety snapshot first.
+
+### Bug fixes
+- Pairing approvals made at the same moment are no longer lost, and revoking a user also cancels their pending requests.
+- Custom-endpoint API keys that Hermes stores are masked in Setup and removed along with their provider.
+- Restores no longer abort on volumes holding data that Hermes leaves out of backups, such as provider-plugin caches.
+
+### Improvements
+- Status shows "starting" until the bot can answer, and explains a restored profile that is marked to run on another machine.
+- Bundled skills update once before Hermes starts, so none get stuck as "modified"; an HTTP(S)_PROXY variable no longer breaks the dashboard.
+
+---
+
 ## release/v0.22.2/2 — October 19, 2026
 **Hermes v0.22.2 · minor**
 

@@ -79,7 +79,7 @@ All other configuration (LLM provider, model, channels, tools) is managed throug
 
 Selectable from the setup wizard's dropdown:
 
-ChatGPT (OAuth), OpenRouter, Anthropic (Claude), Google AI Studio, xAI (API key **or** SuperGrok OAuth), DeepSeek, Qwen Cloud (DashScope), GLM / Z.AI, Kimi, MiniMax (global **and** China), NVIDIA NIM, Fireworks AI, NovitaAI, Atlas Cloud, Arcee AI, Step Plan, GMI Cloud, Hugging Face, GitHub Copilot, OpenCode Zen, OpenCode Go, Kilo Code, Ollama Cloud, Actual Computer, AWS Bedrock, Azure Foundry, **9Router**, **OmniRoute**, and any OpenAI-compatible **Custom Endpoint**.
+ChatGPT (OAuth), OpenRouter, Anthropic (Claude), Google AI Studio, xAI (API key **or** SuperGrok OAuth), DeepSeek, Qwen Cloud (DashScope), GLM / Z.AI, Kimi, MiniMax (global **and** China), NVIDIA NIM, Fireworks AI, NovitaAI, Atlas Cloud, Arcee AI, Step Plan, GMI Cloud, Hugging Face, OpenCode Zen, OpenCode Go, Kilo Code, Ollama Cloud, Actual Computer, AWS Bedrock, Azure Foundry, **9Router**, **OmniRoute**, and any OpenAI-compatible **Custom Endpoint**.
 
 9Router and OmniRoute are separately deployed routing gateways, not services bundled into this image. Select either one in the setup wizard and enter the gateway's reachable OpenAI-compatible `/v1` URL, its endpoint API key, and a model or combo name. Both can remain configured at the same time; OmniRoute defaults the model field to its `auto` smart-routing alias.
 
@@ -103,7 +103,7 @@ Telegram, Discord, Slack, WhatsApp, Email, Mattermost, Matrix
 
 ## Supported Tool Integrations
 
-Parallel (search), Firecrawl (scraping), Keenable (search), Tavily (search), Perplexity (search), FAL (image gen), Browserbase, GitHub, OpenAI Voice (Whisper/TTS), Honcho (memory)
+Parallel (search), Firecrawl (scraping), Keenable (search), Tavily (search), Perplexity (search), FAL (image gen), Browserbase and Browser Use (cloud browsers — web browsing is off until one is set, since the image has no local browser), GitHub, OpenAI Voice (Whisper/TTS), Honcho (memory)
 
 ## Architecture
 
@@ -159,7 +159,7 @@ After an optional integration asks for a restart, use **Status → Apply depende
 
 For Email with authenticated senders, open **Hermes Dashboard → Channels → Email → Receiving MTA authserv-id** and enter the exact identifier from your receiving server’s topmost `Authentication-Results` header. Setup flags profiles missing this pin. An account can connect while rejecting incoming messages without it; send a new test email after saving. Do not infer the identifier from the IMAP hostname.
 
-Changing the release branch later changes the image, not the `/data` volume. Keep a pre-upgrade full-volume backup and the matching old image for rollback: an older image can refuse a newer config schema, and changing the image does not reverse database migrations.
+Changing the release branch later changes the image, not the `/data` volume: an older image refuses a newer config schema, and changing the image does not reverse database migrations. So the first time a new Hermes release starts on a volume that already has data, the template saves an **automatic pre-upgrade backup** before any Hermes code runs. It is a standard Hermes backup ZIP, kept in `/data/.hermes/backups/` and shown in **Setup → Backup & Restore** with a Download button. To go back: download it, point the service at the previous release branch, and restore it from that release's Setup (which also lists it under Safety Snapshots). It holds the data as it was before the upgrade, so later changes are not in it; ChatGPT/xAI may need signing in again. If the volume lacks space for a second copy, the backup is skipped and Setup says so — download a backup yourself before upgrading a nearly full volume.
 
 If you use named profiles, check each profile's `state.db` for outgoing final replies still marked `pending`, `attempting`, or `failed` before upgrading from v2026.9.21. v2026.9.21 could write these replies to a named profile's ledger even though boot recovery already checked the root ledger; v2026.9.24 fixes new writes but does not move old rows. The new image logs an advisory and continues when it finds such rows. A sender can make a new request, but that starts a new agent turn and may repeat tool calls or actions; a reply marked `attempting` may already have been delivered. Resolve important outstanding replies before redeploying, and do not copy rows between databases without a tested recovery plan.
 

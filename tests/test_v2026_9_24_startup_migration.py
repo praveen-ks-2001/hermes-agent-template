@@ -66,6 +66,16 @@ class MigrationFixture:
             "behavior = os.environ.get('TEST_FAKE_BEHAVIOR', '')\n"
             "if behavior == 'skip_all':\n"
             "    sys.exit(0)\n"
+            "if behavior == 'partial':\n"
+            "    # v0.23.4 hook: keeps steps that succeeded, warns, exits 0.\n"
+            "    raw = config.read_text().replace('_config_version: 44', '_config_version: 45')\n"
+            "    config.write_text(raw)\n"
+            "    print('[config-migrate] WARNING: migration stopped at v46; kept 44 -> 45', file=sys.stderr)\n"
+            "    sys.exit(0)\n"
+            "if behavior == 'silent_stop':\n"
+            "    raw = config.read_text().replace('_config_version: 44', '_config_version: 45')\n"
+            "    config.write_text(raw)\n"
+            "    sys.exit(0)\n"
             "raw = config.read_text()\n"
             "raw = '\\n'.join(line for line in raw.splitlines() if not line.startswith('_config_version:')) + '\\n'\n"
             "if behavior != 'skip_mcp':\n"
@@ -218,17 +228,19 @@ class StartupMigrationTests(MigrationFixture, unittest.TestCase):
         self.assertEqual(config.read_text(), "_config_version: 40\n")
         self.assertEqual(outside.read_text(), "outside before\n")
 
-    def test_future_version_in_later_profile_blocks_before_first_hook(self):
+    def test_future_version_in_later_profile_is_kept_and_others_migrate(self):
         root_config = self.home / "config.yaml"
         root_config.write_text("_config_version: 45\n", encoding="utf-8")
-        self.profile("work", "_config_version: 47\n")
+        work = self.profile("work", "_config_version: 47\n")
         hook = self.fake_upstream_hook()
         log = Path(self.tmp.name) / "calls.txt"
         with patch.dict(os.environ, {"TEST_MIGRATION_LOG": str(log)}):
-            with self.assertRaisesRegex(RuntimeError, "newer than this Hermes image"):
-                migration.migrate(self.home, hook)
-        self.assertFalse(log.exists())
-        self.assertEqual(root_config.read_text(), "_config_version: 45\n")
+            warnings = migration.migrate(self.home, hook)
+        self.assertEqual(log.read_text().splitlines(), [str(self.home)])
+        self.assertIn("_config_version: 46", root_config.read_text())
+        self.assertEqual((work / "config.yaml").read_text(), "_config_version: 47\n")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("newer Hermes", warnings[0])
 
     def test_successful_hook_that_skips_mcp_conversion_is_rolled_back(self):
         original = "_config_version: 45\nmcp_servers:\n  old:\n    disabled: true\n"
@@ -299,17 +311,43 @@ class StartupMigrationTests(MigrationFixture, unittest.TestCase):
         self.assertEqual(config.read_text(), original)
         self.assertFalse(log.exists())
 
-    def test_newer_volume_schema_refuses_downgrade_without_migration(self):
+    def test_newer_volume_schema_is_used_as_is_with_a_warning(self):
+        # A volume a newer Hermes wrote must not leave the bot offline: Hermes
+        # v0.23.4 itself loads it with a warning, and the stamp is never lowered.
         original = "_config_version: 47\nmodel:\n  default: keep-me\n"
         config = self.home / "config.yaml"
         config.write_text(original, encoding="utf-8")
         hook = self.fake_upstream_hook()
         log = Path(self.tmp.name) / "calls.txt"
         with patch.dict(os.environ, {"TEST_MIGRATION_LOG": str(log)}):
-            with self.assertRaisesRegex(RuntimeError, "newer than this Hermes image"):
-                migration.migrate(self.home, hook)
+            warnings = migration.migrate(self.home, hook)
         self.assertEqual(config.read_text(encoding="utf-8"), original)
         self.assertFalse(log.exists())
+        self.assertEqual(len(warnings), 1)
+
+    def test_partial_upstream_migration_keeps_progress_and_warns(self):
+        config = self.home / "config.yaml"
+        config.write_text("_config_version: 44\nmodel:\n  default: keep-me\n", encoding="utf-8")
+        hook = self.fake_upstream_hook()
+        log = Path(self.tmp.name) / "calls.txt"
+        with patch.dict(os.environ, {"TEST_MIGRATION_LOG": str(log), "TEST_FAKE_BEHAVIOR": "partial"}):
+            warnings = migration.migrate(self.home, hook)
+        self.assertIn("_config_version: 45", config.read_text(encoding="utf-8"))
+        self.assertIn("keep-me", config.read_text(encoding="utf-8"))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("stopped at step v46", warnings[0])
+        self.assertTrue(list((self.home / "backups" / "config").glob("config.yaml.pre-docker-migrate.*")))
+
+    def test_short_migration_without_upstream_marker_still_rolls_back(self):
+        original = "_config_version: 44\nmodel:\n  default: keep-me\n"
+        config = self.home / "config.yaml"
+        config.write_text(original, encoding="utf-8")
+        hook = self.fake_upstream_hook()
+        log = Path(self.tmp.name) / "calls.txt"
+        with patch.dict(os.environ, {"TEST_MIGRATION_LOG": str(log), "TEST_FAKE_BEHAVIOR": "silent_stop"}):
+            with self.assertRaisesRegex(RuntimeError, "did not reach 46"):
+                migration.migrate(self.home, hook)
+        self.assertEqual(config.read_text(encoding="utf-8"), original)
 
     def test_v12_migration_masks_only_upstream_obsolete_model_cleanup(self):
         (self.home / "config.yaml").write_text("_config_version: 12\n")

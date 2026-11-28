@@ -82,12 +82,21 @@ def prepare_integrations(home: Path, *, dependencies_pending: bool = False) -> N
     def report(message: str) -> None:
         emit("integrations", message.strip(), profile=profile, warning="⚠" in message)
 
+    def report_and_keep(message: str) -> None:
+        # v0.23.4 keeps left-core notices on disk for the user's next chat turn
+        # (left_core_migration._queue_notice); passing a sink claims them, so
+        # without handing each back they would reach Setup and never the chat.
+        report(message)
+        left_core_migration.defer_startup_notice(message.strip(), log=False)
+
     # These hooks skip installed source, honor lazy-install policy and retry
     # backoff, and install only the catalog versions of selected former builtins.
     # They do not update an existing (possibly customized) user plugin.
-    left_core_migration.recover_at_startup(say=report)
+    left_core_migration.recover_at_startup(say=report_and_keep)
     for feature in left_core_migration.LEFT_CORE:
-        if feature.in_use(home, process_env=True):
+        # feature_in_use (v0.23.4) also counts a configured route at one of the
+        # feature's hosts, e.g. a custom endpoint at the Copilot API.
+        if left_core_migration.feature_in_use(feature, home, process_env=True):
             present = left_core_migration.plugin_present(feature.plugin, home)
             integration = {
                 "profile": profile, "name": feature.plugin,
@@ -215,7 +224,26 @@ def prepare(mode: str) -> None:
 
     emit("migration", "Migrating root and named-profile configurations safely.")
     with contextlib.redirect_stdout(sys.stderr):
-        migrate(home)
+        migration_warnings = migrate(home)
+    for message in migration_warnings:
+        warnings.append(message)
+        emit("migration", message, warning=True)
+
+    # Bundled-skills sync has no lock upstream. On an image change the dashboard
+    # and the gateway each run it at start (boot maintenance's step_sync_skills),
+    # and two concurrent syncs were observed to leave skill content and
+    # skills/.bundled_manifest from different releases — 11-16 skills then read
+    # as "user-modified" and stop receiving updates for good. Syncing here,
+    # before either child exists, leaves both of their runs nothing to do.
+    emit("skills", "Updating bundled skills.")
+    try:
+        from tools.skills_sync import sync_skills
+        with contextlib.redirect_stdout(sys.stderr):
+            sync_skills(quiet=True)
+    except Exception as exc:  # skills are not worth blocking the bot over
+        message = f"Bundled skills could not be updated now ({exc}); Hermes retries when it starts."
+        warnings.append(message)
+        emit("skills", message, warning=True)
 
     for target in homes:
         emit("integrations", "Checking selected integrations.", profile=target.name if target != home else "default")
