@@ -523,7 +523,24 @@ class RouterProviderUiTests(unittest.TestCase):
 class ReleasePinTests(unittest.TestCase):
     def test_dockerfile_pins_target_release(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ARG HERMES_REF=v0.22.2", dockerfile)
+        self.assertIn("ARG HERMES_REF=v0.23.4", dockerfile)
+        self.assertIn("8fc0374447313e276f6b9a2764bfc750190c966a", dockerfile)
+
+    def test_both_stages_share_one_debian_base(self):
+        # libsqlite from the build stage must match the runtime libc.
+        bases = [line.split()[1] for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+                 if line.startswith("FROM ")]
+        self.assertEqual(len(bases), 2)
+        self.assertEqual(bases[0], bases[1])
+        self.assertIn("@sha256:", bases[0])
+
+    def test_build_helper_matches_v0_23_4_toolchain(self):
+        helper = (ROOT / "template_helpers" / "build_hermes_image.py").read_text(encoding="utf-8")
+        self.assertIn('ensure("pnpm", explicit=True)', helper)
+        self.assertIn("symlinks=False", helper)  # pnpm links typescript into a deleted store
+        self.assertNotIn("from hermes_state_repair", helper)
+        self.assertIn('"fal", "documents"', helper)
+        self.assertNotIn("npm_config_install_links", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
 
     def test_dockerfile_pins_fixed_sqlite_runtime(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

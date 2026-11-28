@@ -11,6 +11,15 @@ release.
 
 ---
 
+## release/v0.23.4/1 — November 28, 2026
+**Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**
+
+### Hermes update
+- Hermes Agent v0.22.2 → v0.23.4.
+- FAL image generation and the Office documents skill work on first use without installing packages; `hermes` is available in `railway ssh` login shells.
+
+---
+
 ## release/v0.22.2/2 — October 19, 2026
 **Hermes v0.22.2 · minor**
 
