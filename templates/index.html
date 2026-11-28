@@ -1907,6 +1907,60 @@
           </div>
         </div>
 
+        <!-- Automatic pre-upgrade backup (template_helpers/pre_upgrade_backup.py):
+             taken once, before any Hermes code runs, on the first boot of a new
+             Hermes release over existing data. Same format as a manual backup. -->
+        <template x-if="preUpgrade">
+          <div>
+            <div class="section-label" style="margin-top:20px;">Automatic Pre-upgrade Backup</div>
+            <div class="card">
+              <template x-if="preUpgrade.available">
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                    <div style="font-size:13px;">
+                      Saved before upgrading to Hermes <code x-text="preUpgrade.to"></code>
+                      on <span x-text="fmtDate(preUpgrade.started_at)"></span>
+                      · <span x-text="fmtBytes(preUpgrade.size)"></span>
+                    </div>
+                    <a class="btn sm" href="/setup/api/backup/pre-upgrade/download">⬇ Download</a>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-dim);margin-top:4px;">
+                    Stored on this volume as <code x-text="'/data/.hermes/backups/' + preUpgrade.name"></code>.
+                    Download a copy too: a backup kept only on the same volume is lost with the volume.
+                  </div>
+                  <div x-show="preUpgrade.status==='incomplete'" style="font-size:12px;color:var(--yellow);margin-top:6px;">
+                    Some files could not be included: <span x-text="(preUpgrade.warnings||[]).slice(0,3).join('; ')"></span>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-dim);margin-top:10px;line-height:1.6;">
+                    <strong style="color:var(--text);">To go back to the previous Hermes release:</strong>
+                    <ol style="margin:4px 0 0 18px;padding:0;">
+                      <li>Download this backup.</li>
+                      <li>Point your Railway service at the previous release branch
+                          (for example <code>release/v0.22.2/2</code>) and redeploy. It will refuse to start on the upgraded data — that is expected.</li>
+                      <li>Open Setup → Backup &amp; Restore there, choose this file and click <em>Upload &amp; Restore</em>.
+                          (The older Setup also lists this backup under Safety Snapshots, dated the day of the upgrade.)</li>
+                    </ol>
+                    Anything changed after the upgrade — chats, approved users, memories, settings — is not in this backup.
+                    ChatGPT or xAI may ask you to sign in again after the restore. Delete any named profile created after the upgrade before restoring.
+                  </div>
+                </div>
+              </template>
+              <template x-if="!preUpgrade.available">
+                <div style="font-size:13px;color:var(--yellow);">
+                  <span x-show="preUpgrade.status==='skipped'">
+                    No automatic backup was made before upgrading to Hermes <code x-text="preUpgrade.to"></code>:
+                    the volume needed <span x-text="fmtBytes(preUpgrade.needed_bytes)"></span> free and had
+                    <span x-text="fmtBytes(preUpgrade.free_bytes)"></span>.
+                  </span>
+                  <span x-show="preUpgrade.status==='failed'"
+                        x-text="'The automatic backup before upgrading to Hermes ' + preUpgrade.to + ' failed: ' + (preUpgrade.reason||'unknown error')"></span>
+                  <span x-show="preUpgrade.status!=='skipped' && preUpgrade.status!=='failed'">The automatic pre-upgrade backup is no longer on this volume.</span>
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
+
         <div class="section-label" style="margin-top:20px;">Safety Snapshots</div>
         <div class="empty-state" x-show="snapshots.length===0">None yet — one is taken automatically before every restore.</div>
         <div class="card" style="padding:0;overflow:hidden;" x-show="snapshots.length>0">
@@ -2047,6 +2101,8 @@
           <div class="changelog-group">Hermes update</div>
           <ul class="changelog-list">
             <li>Hermes Agent v0.22.2 → v0.23.4.</li>
+            <li>Before v0.23.4 first starts on an existing volume, the template saves an automatic backup of your data. Setup → Backup &amp; Restore shows it with a Download button and the steps to go back to v0.22.2; v0.22.2 refuses upgraded data, so going back means restoring this backup there.</li>
+            <li>Chat in the dashboard and <code>hermes</code> commands in its terminal now need the bot running: while it is stopped in Setup, they don’t start.</li>
             <li>FAL image generation and the Office documents skill work on first use without installing packages; <code>hermes</code> is available in <code>railway ssh</code> login shells.</li>
             <li>GitHub Copilot moved out of Hermes into a plugin. Setup no longer offers it; existing Copilot setups keep working, and Hermes installs the plugin for them.</li>
             <li>Hermes now always offers the bot a web browser, which needs a cloud browser on Railway: browsing stays off until a Browserbase or Browser Use key is saved in Setup → Tools.</li>
@@ -2542,6 +2598,7 @@ function app() {
     pending: [],
     approved: [],
     snapshots: [],
+    preUpgrade: null,
     backupJobs: [],
     backupJobsRequestSeq: 0,
     backupStatusError: '',
@@ -3200,6 +3257,10 @@ function app() {
       try {
         const r = await fetch('/setup/api/backup/snapshots');
         if (r.ok) this.snapshots = (await r.json()).snapshots || [];
+      } catch {}
+      try {
+        const r = await fetch('/setup/api/backup/pre-upgrade');
+        if (r.ok) this.preUpgrade = (await r.json()).backup || null;
       } catch {}
     },
 

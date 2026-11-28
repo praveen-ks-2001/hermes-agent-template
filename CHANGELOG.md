@@ -16,6 +16,8 @@ release.
 
 ### Hermes update
 - Hermes Agent v0.22.2 → v0.23.4.
+- Before v0.23.4 first starts on an existing volume, the template saves an automatic backup of your data. Setup → Backup & Restore shows it with a Download button and the steps to go back to v0.22.2; v0.22.2 refuses upgraded data, so going back means restoring this backup there.
+- Chat in the dashboard and `hermes` commands in its terminal now need the bot running: while it is stopped in Setup, they don't start.
 - FAL image generation and the Office documents skill work on first use without installing packages; `hermes` is available in `railway ssh` login shells.
 - GitHub Copilot moved out of Hermes into a plugin. Setup no longer offers it; existing Copilot setups keep working, and Hermes installs the plugin for them.
 - Hermes now always offers the bot a web browser, which needs a cloud browser on Railway: browsing stays off until a Browserbase or Browser Use key is saved in Setup → Tools.

@@ -4156,7 +4156,8 @@ def _sweep_stale_backup_tmpdirs() -> None:
     # older cannot still be in flight.
     cutoff = time.time() - 3600
     try:
-        for partial in BACKUP_DIR.glob(".pre-restore-*.partial"):
+        for partial in [*BACKUP_DIR.glob(".pre-restore-*.partial"), *BACKUP_DIR.glob(".pre-upgrade-*.partial"),
+                        *BACKUP_DIR.glob(".pre-upgrade-*.db.tmp")]:
             try:
                 if partial.stat().st_mtime < cutoff:
                     partial.unlink(missing_ok=True)
@@ -4580,11 +4581,51 @@ async def api_backup_download(request: Request) -> Response:
 async def api_backup_snapshots(request: Request) -> Response:
     if err := guard(request): return err
     out = []
+    pre_upgrade = _pre_upgrade_archive()
+    pre_upgrade_inode = None
+    if pre_upgrade is not None:
+        st = pre_upgrade.stat()
+        pre_upgrade_inode = (st.st_dev, st.st_ino)
     if BACKUP_DIR.exists():
         for p in sorted(BACKUP_DIR.glob("pre-restore-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True):
             st = p.stat()
+            if (st.st_dev, st.st_ino) == pre_upgrade_inode:
+                continue  # the automatic pre-upgrade backup's alias for older releases' Setup
             out.append({"name": p.name, "size": st.st_size, "created_at": st.st_mtime})
     return JSONResponse({"snapshots": out})
+
+
+def _pre_upgrade_archive() -> Path | None:
+    from template_helpers.pre_upgrade_backup import ARCHIVE_RE, read_record
+    record = read_record(HERMES_HOME) or {}
+    name = record.get("file")
+    if not isinstance(name, str) or not ARCHIVE_RE.match(name):
+        return None
+    path = BACKUP_DIR / name
+    return path if path.is_file() else None
+
+
+async def api_backup_pre_upgrade(request: Request) -> Response:
+    """The automatic pre-upgrade backup record shown on the Backup page."""
+    if err := guard(request): return err
+    from template_helpers.pre_upgrade_backup import read_record
+    record = read_record(HERMES_HOME)
+    if not record:
+        return JSONResponse({"backup": None})
+    archive = _pre_upgrade_archive()
+    keys = ("status", "to", "from", "started_at", "finished_at", "size", "files", "databases",
+            "missing_databases", "warnings", "reason", "needed_bytes", "free_bytes")
+    return JSONResponse({"backup": {**{k: record.get(k) for k in keys},
+                                    "available": archive is not None,
+                                    "name": archive.name if archive else None}})
+
+
+async def api_backup_pre_upgrade_download(request: Request) -> Response:
+    if err := guard(request): return err
+    archive = _pre_upgrade_archive()
+    if archive is None:
+        return Response("Not Found", status_code=404, media_type="text/plain")
+    return FileResponse(archive, filename=archive.name, media_type="application/zip")
 
 
 async def api_backup_snapshot_download(request: Request) -> Response:
@@ -5228,6 +5269,66 @@ async def route_setup_404(request: Request) -> Response:
 
 
 # ── App lifecycle ─────────────────────────────────────────────────────────────
+# The first boot of a new Hermes release over existing data takes one automatic
+# backup BEFORE any Hermes code runs (template_helpers/pre_upgrade_backup.py,
+# stdlib only, `python -I -S`): the preparation worker below migrates config
+# and the children migrate state.db, and an older release cannot take either
+# back. The archive is hermes' own backup format, so Setup → Backup & Restore
+# restores it on the old release and the new one. A large volume can take a
+# while; /setup and /health stay up and show progress meanwhile.
+PRE_UPGRADE_BACKUP_TIMEOUT = 6 * 3600
+PRE_UPGRADE_SCRIPT = Path(__file__).parent / "template_helpers" / "pre_upgrade_backup.py"
+
+
+async def _run_pre_upgrade_backup() -> None:
+    if not HERMES_VERSION:
+        return
+    preparation.update(state="running", phase="pre_upgrade_backup",
+                       message="Checking whether an automatic pre-upgrade backup is needed…")
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-S", str(PRE_UPGRADE_SCRIPT), "--home", HERMES_HOME, "--target", HERMES_VERSION,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+    )
+
+    async def drain():
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode(errors="replace").rstrip()
+            print(f"[pre-upgrade-backup] {line}", flush=True)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("message"):
+                preparation["message"] = str(event["message"])
+
+    try:
+        await asyncio.wait_for(asyncio.gather(proc.wait(), drain()), timeout=PRE_UPGRADE_BACKUP_TIMEOUT)
+    except asyncio.TimeoutError:
+        print("[pre-upgrade-backup] timed out; continuing without it", flush=True)
+    finally:
+        await _terminate_process_group(proc)
+    if proc.returncode not in (0, None):
+        print(f"[pre-upgrade-backup] exited {proc.returncode}; continuing the upgrade", flush=True)
+
+
+def _pre_upgrade_warning() -> str | None:
+    """A Setup warning when this upgrade's automatic backup is missing or partial."""
+    from template_helpers.pre_upgrade_backup import read_record
+    record = read_record(HERMES_HOME)
+    if not record or record.get("to") != HERMES_VERSION:
+        return None
+    status = record.get("status")
+    if status == "skipped":
+        return ("No automatic pre-upgrade backup was made: the volume did not have enough free space. "
+                "Going back to the previous release would need a backup you made yourself.")
+    if status == "failed":
+        return f"The automatic pre-upgrade backup failed ({record.get('reason')}). See Backup & Restore."
+    if status == "incomplete":
+        return "The automatic pre-upgrade backup is missing some files. See Backup & Restore for details."
+    return None
+
+
 async def _initialize_hermes(mode: str = "startup"):
     async with backup_lock, lifecycle_lock:
         try:
@@ -5242,9 +5343,29 @@ async def _initialize_hermes(mode: str = "startup"):
                 return
             if pending:
                 mode = "restore"
+            if mode == "startup":
+                try:
+                    await _run_pre_upgrade_backup()
+                except (OSError, ValueError) as exc:
+                    print(f"[pre-upgrade-backup] could not run: {exc}; continuing the upgrade", flush=True)
             async with cfg_lock:
+                # The preparation worker runs Hermes code, and Hermes loads
+                # $HERMES_HOME/.env into its own environment (override=True).
+                # A forbidden key there must be gone BEFORE that: e.g.
+                # HERMES_CONFIG_BACKEND=remote makes the worker exit with
+                # "Hermes does not start without its remote config". Also
+                # covers an .env a restore just imported.
+                _sanitize_env_file()
                 if not await _prepare_hermes(mode):
                     return
+                if HERMES_VERSION:
+                    from template_helpers.pre_upgrade_backup import mark_prepared
+                    try:
+                        mark_prepared(HERMES_HOME, HERMES_VERSION)
+                    except OSError as exc:
+                        print(f"[pre-upgrade-backup] could not record the prepared release: {exc}", flush=True)
+                if warning := _pre_upgrade_warning():
+                    preparation["warnings"] = [*preparation.get("warnings", []), warning]
                 _sanitize_env_file()
                 _consolidate_pairing_dirs()
                 if pending:
@@ -5557,6 +5678,8 @@ routes = [
     Route("/setup/api/backup/download",         api_backup_download),
     Route("/setup/api/backup/restore",          api_backup_restore,  methods=["POST"]),
     Route("/setup/api/backup/snapshots",        api_backup_snapshots),
+    Route("/setup/api/backup/pre-upgrade",      api_backup_pre_upgrade),
+    Route("/setup/api/backup/pre-upgrade/download", api_backup_pre_upgrade_download),
     Route("/setup/api/backup/snapshots/{name}", api_backup_snapshot_download),
 
     # /setup/* typos return a real 404 — not a silent proxy fallthrough.
