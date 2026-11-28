@@ -1628,6 +1628,19 @@
           <button class="btn success" @click="resumeBot()">▶ Resume</button>
         </div>
 
+        <!-- v0.23.4: a profiles_run_elsewhere/ marker (only reachable here via
+             a restored backup) makes Hermes exit 78 before reading config. -->
+        <div x-show="status.run_elsewhere" role="alert"
+             style="padding:12px 14px;margin-bottom:16px;background:rgba(248,81,73,0.09);
+                    border:1px solid rgba(248,81,73,0.35);border-radius:8px;">
+          <div style="color:var(--red);font-weight:600;font-size:13px;">This profile is marked to run on another machine</div>
+          <div style="color:var(--text-dim);font-size:12px;margin-top:3px;">
+            <span x-text="status.run_elsewhere"></span>
+            The marker usually comes from a restored backup. Remove the folder
+            <code>/data/.hermes/profiles_run_elsewhere/</code> (Railway shell) and Start the gateway.
+          </div>
+        </div>
+
         <div class="stat-card" style="margin-bottom:16px;padding:12px 14px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div class="stat-label" style="margin-bottom:0;color:var(--text);">Default Profile Storage</div>
@@ -2032,6 +2045,24 @@
           <ul class="changelog-list">
             <li>Hermes Agent v0.22.2 → v0.23.4.</li>
             <li>FAL image generation and the Office documents skill work on first use without installing packages; <code>hermes</code> is available in <code>railway ssh</code> login shells.</li>
+          </ul>
+          <div class="changelog-group">Changes to support upstream updates</div>
+          <ul class="changelog-list">
+            <li>The dashboard, Chat and Kanban sign in correctly behind Railway’s HTTPS edge with v0.23.4’s stricter session cookies.</li>
+            <li>Stop in Setup now really stops the bot: a gateway Hermes starts on its own while the bot is stopped (Cron “Run now”, Kanban, a terminal command) is stopped once idle, and taken over when the bot should be running.</li>
+            <li>Restore and Apply dependencies stop the bot even mid-conversation. A restore that Hermes refuses before changing anything leaves the bot running instead of blocking it.</li>
+            <li>A settings migration that stops partway, or a config written by a newer Hermes, no longer keeps the bot offline; Setup shows a warning and the real reason for any failure.</li>
+          </ul>
+          <div class="changelog-group">Bug fixes</div>
+          <ul class="changelog-list">
+            <li>Pairing approvals made at the same moment are no longer lost, and revoking a user also cancels their pending requests.</li>
+            <li>Custom-endpoint API keys that Hermes stores are masked in Setup and removed along with their provider.</li>
+            <li>Restores no longer abort on volumes holding data that Hermes leaves out of backups, such as provider-plugin caches.</li>
+          </ul>
+          <div class="changelog-group">Improvements</div>
+          <ul class="changelog-list">
+            <li>Status shows “starting” until the bot can answer, and explains a restored profile that is marked to run on another machine.</li>
+            <li>Bundled skills update once before Hermes starts, so none get stuck as “modified”; an HTTP(S)_PROXY variable no longer breaks the dashboard.</li>
           </ul>
         </div>
 

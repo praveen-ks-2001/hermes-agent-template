@@ -18,6 +18,21 @@ release.
 - Hermes Agent v0.22.2 → v0.23.4.
 - FAL image generation and the Office documents skill work on first use without installing packages; `hermes` is available in `railway ssh` login shells.
 
+### Changes to support upstream updates
+- The dashboard, Chat and Kanban sign in correctly behind Railway's HTTPS edge with v0.23.4's stricter session cookies.
+- Stop in Setup now really stops the bot: a gateway Hermes starts on its own while the bot is stopped (Cron "Run now", Kanban, a terminal command) is stopped once idle, and taken over when the bot should be running.
+- Restore and Apply dependencies stop the bot even mid-conversation. A restore that Hermes refuses before changing anything leaves the bot running instead of blocking it.
+- A settings migration that stops partway, or a config written by a newer Hermes, no longer keeps the bot offline; Setup shows a warning and the real reason for any failure.
+
+### Bug fixes
+- Pairing approvals made at the same moment are no longer lost, and revoking a user also cancels their pending requests.
+- Custom-endpoint API keys that Hermes stores are masked in Setup and removed along with their provider.
+- Restores no longer abort on volumes holding data that Hermes leaves out of backups, such as provider-plugin caches.
+
+### Improvements
+- Status shows "starting" until the bot can answer, and explains a restored profile that is marked to run on another machine.
+- Bundled skills update once before Hermes starts, so none get stuck as "modified"; an HTTP(S)_PROXY variable no longer breaks the dashboard.
+
 ---
 
 ## release/v0.22.2/2 — October 19, 2026
