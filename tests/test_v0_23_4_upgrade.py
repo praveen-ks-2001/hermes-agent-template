@@ -292,5 +292,55 @@ class MaintenanceStopTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase
         self.assertEqual(self.server._run_hermes_cli.await_args.args, ("gateway", "stop", "--yes"))
 
 
+class BrowserPolicyTests(ConfigSafetyFixture, unittest.TestCase):
+    def policy(self, config: dict, env: dict | None = None) -> dict:
+        config = json.loads(json.dumps(config))
+        self.server._apply_browser_policy(config, env or {})
+        return config
+
+    def test_browsing_is_off_without_a_remote_browser_and_dead_key_is_dropped(self):
+        out = self.policy({"browser": {"backend": "off", "cdp_url": ""}, "agent": {"disabled_toolsets": ["x"]}})
+        self.assertNotIn("backend", out["browser"])
+        self.assertEqual(out["agent"]["disabled_toolsets"], ["x", "browser"])
+        self.assertEqual(out[self.server.BROWSER_POLICY_KEY], "disabled")
+
+    def test_a_cloud_browser_turns_it_back_on_and_removal_turns_it_off(self):
+        off = self.policy({})
+        on = self.policy(off, {"BROWSERBASE_API_KEY": "bb-key"})
+        self.assertNotIn("browser", on["agent"]["disabled_toolsets"])
+        self.assertEqual(self.policy(on)["agent"]["disabled_toolsets"], ["browser"])
+        self.assertNotIn("browser", self.policy(off, {"BROWSER_USE_API_KEY": "bu"})["agent"]["disabled_toolsets"])
+
+    def test_operator_choices_are_never_overridden(self):
+        # Their own disable survives a cloud key; a native re-enable is final.
+        theirs = self.policy({"agent": {"disabled_toolsets": ["browser"]}}, {"BROWSERBASE_API_KEY": "k"})
+        self.assertEqual(theirs["agent"]["disabled_toolsets"], ["browser"])
+        reenabled = self.policy({"agent": {"disabled_toolsets": []}, self.server.BROWSER_POLICY_KEY: "disabled"})
+        self.assertEqual(reenabled["agent"]["disabled_toolsets"], [])
+        self.assertEqual(self.policy(reenabled)["agent"]["disabled_toolsets"], [])
+
+
+class CopilotTests(ConfigSafetyFixture, unittest.TestCase):
+    def test_copilot_cannot_be_selected_but_existing_volumes_stay_configured(self):
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", self.server.HERMES_PROVIDER_IDS)
+        self.assertIn("COPILOT_GITHUB_TOKEN", self.server.PROVIDER_KEYS)
+        page = (Path(__file__).resolve().parents[1] / "templates" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("'GitHub Copilot'", page)
+
+
+class NativeRestoreTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+    async def test_dashboard_restore_routes_point_to_setup(self):
+        self.server.guard = lambda _request: None
+        self.server._proxy_to_dashboard = AsyncMock(side_effect=AssertionError("must not reach Hermes"))
+        for path in ("/api/ops/import", "/api/ops/import-upload", "/api/ops/transfer/restore"):
+            request = SimpleNamespace(method="POST", url=SimpleNamespace(path=path), headers={})
+            response = await self.server.route_proxy(request)
+            self.assertEqual(response.status_code, 409, path)
+
+    def test_backend_migration_shares_the_lifecycle_lock(self):
+        for path in ("/api/gateway/migrate/backends/apply", "/api/gateway/migrate/backends/restore"):
+            self.assertIn(path, self.server.NATIVE_GATEWAY_LIFECYCLE_PATHS)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

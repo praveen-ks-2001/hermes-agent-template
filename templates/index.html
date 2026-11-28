@@ -1574,6 +1574,9 @@
                   <label class="field-label">Project ID</label>
                   <input type="text" :value="vars.BROWSERBASE_PROJECT_ID||''" @input="vars.BROWSERBASE_PROJECT_ID=$event.target.value">
                 </div>
+                <p x-show="t.key==='BROWSERBASE_API_KEY'||t.key==='BROWSER_USE_API_KEY'" class="hint" style="margin-top:8px;">
+                  This image has no local browser, so web browsing stays off until a cloud browser key is saved.
+                </p>
               </div>
             </div>
           </template>
@@ -2045,6 +2048,10 @@
           <ul class="changelog-list">
             <li>Hermes Agent v0.22.2 → v0.23.4.</li>
             <li>FAL image generation and the Office documents skill work on first use without installing packages; <code>hermes</code> is available in <code>railway ssh</code> login shells.</li>
+            <li>GitHub Copilot moved out of Hermes into a plugin. Setup no longer offers it; existing Copilot setups keep working, and Hermes installs the plugin for them.</li>
+            <li>Hermes now always offers the bot a web browser, which needs a cloud browser on Railway: browsing stays off until a Browserbase or Browser Use key is saved in Setup → Tools.</li>
+            <li>A chat interrupted by a crash or forced restart stays paused until someone sends <code>/discard</code>. A WhatsApp-only bot stops if WhatsApp asks for a passkey check, which can’t be completed on Railway.</li>
+            <li>Hermes no longer deletes ended chats older than 90 days unless you turn session pruning on; the dashboard’s “Move to a single Hermes” card does not apply to Railway.</li>
           </ul>
           <div class="changelog-group">Changes to support upstream updates</div>
           <ul class="changelog-list">
@@ -2052,6 +2059,7 @@
             <li>Stop in Setup now really stops the bot: a gateway Hermes starts on its own while the bot is stopped (Cron “Run now”, Kanban, a terminal command) is stopped once idle, and taken over when the bot should be running.</li>
             <li>Restore and Apply dependencies stop the bot even mid-conversation. A restore that Hermes refuses before changing anything leaves the bot running instead of blocking it.</li>
             <li>A settings migration that stops partway, or a config written by a newer Hermes, no longer keeps the bot offline; Setup shows a warning and the real reason for any failure.</li>
+            <li>Restores started from the Hermes dashboard’s own import buttons are blocked; use Setup → Backup &amp; Restore, which takes a safety snapshot first.</li>
           </ul>
           <div class="changelog-group">Bug fixes</div>
           <ul class="changelog-list">
@@ -2513,7 +2521,8 @@ function app() {
     { key: 'TAVILY_API_KEY',         label: 'Tavily (search)',            secret: true  },
     { key: 'PERPLEXITY_API_KEY',     label: 'Perplexity (search)',        secret: true  },
     { key: 'FAL_KEY',                label: 'FAL (image gen)',            secret: true  },
-    { key: 'BROWSERBASE_API_KEY',    label: 'Browserbase',                secret: true  },
+    { key: 'BROWSERBASE_API_KEY',    label: 'Browserbase (cloud browser)', secret: true  },
+    { key: 'BROWSER_USE_API_KEY',    label: 'Browser Use (cloud browser)', secret: true  },
     { key: 'GITHUB_TOKEN',           label: 'GitHub',                     secret: true  },
     { key: 'VOICE_TOOLS_OPENAI_KEY', label: 'OpenAI Voice (Whisper/TTS)', secret: true  },
     { key: 'HONCHO_API_KEY',         label: 'Honcho (memory)',            secret: true  },
@@ -2585,7 +2594,6 @@ function app() {
       'Anthropic (Claude)':   { key: 'ANTHROPIC_API_KEY',      modelKey: '_MODEL_ANTHROPIC_API_KEY',      placeholder: 'sk-ant-...' },
       'xAI':                  { key: 'XAI_API_KEY',             modelKey: '_MODEL_XAI_API_KEY',             placeholder: 'xai-...', keyLabel: 'xAI API Key' },
       'AWS Bedrock':          { key: 'AWS_ACCESS_KEY_ID',       modelKey: '_MODEL_AWS_ACCESS_KEY_ID',       placeholder: 'AKIA...', isBedrock: true, keyLabel: 'AWS Access Key ID' },
-      'GitHub Copilot':       { key: 'COPILOT_GITHUB_TOKEN',   modelKey: '_MODEL_COPILOT_GITHUB_TOKEN',   placeholder: 'ghp_... or gho_...', keyLabel: 'GitHub Token' },
       'GMI Cloud':            { key: 'GMI_API_KEY',              modelKey: '_MODEL_GMI_API_KEY',              placeholder: '' },
       'OpenCode Zen':         { key: 'OPENCODE_ZEN_API_KEY',    modelKey: '_MODEL_OPENCODE_ZEN_API_KEY',    placeholder: '' },
       'OpenCode Go':          { key: 'OPENCODE_GO_API_KEY',     modelKey: '_MODEL_OPENCODE_GO_API_KEY',     placeholder: '' },

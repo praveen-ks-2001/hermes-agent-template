@@ -298,6 +298,12 @@ ENV_VARS = [
     ("AWS_ACCESS_KEY_ID",        "AWS Access Key ID",        "provider",  True),
     ("AWS_SECRET_ACCESS_KEY",    "AWS Secret Access Key",    "bedrock",   True),
     ("AWS_DEFAULT_REGION",       "AWS Region",               "bedrock",   False),
+    # v0.23.4 moved Copilot out of core into the catalog plugin `github-copilot`
+    # (hermes_cli/left_core_migration.py). Setup no longer offers it — picking it
+    # made /api/model/set 400 and left a silent bot — and HERMES_PROVIDER_IDS no
+    # longer maps it. The key stays registered so an existing Copilot volume
+    # still counts as configured and starts; Hermes installs the plugin for a
+    # home whose model.provider already selects copilot.
     ("COPILOT_GITHUB_TOKEN",     "GitHub Copilot",           "provider",  True),
     ("GMI_API_KEY",              "GMI Cloud",                "provider",  True),
     ("OPENCODE_ZEN_API_KEY",     "OpenCode Zen",             "provider",  True),
@@ -340,6 +346,9 @@ ENV_VARS = [
     ("FAL_KEY",                  "FAL (image gen)",          "tool",      True),
     ("BROWSERBASE_API_KEY",      "Browserbase key",          "tool",      True),
     ("BROWSERBASE_PROJECT_ID",   "Browserbase project",      "tool",      False),
+    # Browser Use cloud: with either cloud key set browsing works without a
+    # local Chromium, so _apply_browser_policy() leaves the toolset on.
+    ("BROWSER_USE_API_KEY",      "Browser Use key",          "tool",      True),
     ("GITHUB_TOKEN",             "GitHub token",             "tool",      True),
     ("VOICE_TOOLS_OPENAI_KEY",   "OpenAI (voice/TTS)",       "tool",      True),
     ("HONCHO_API_KEY",           "Honcho (memory)",          "tool",      True),
@@ -399,7 +408,6 @@ HERMES_PROVIDER_IDS = {
     "ANTHROPIC_API_KEY":     "anthropic",
     "XAI_API_KEY":           "xai",
     "AWS_ACCESS_KEY_ID":     "bedrock",
-    "COPILOT_GITHUB_TOKEN":  "copilot",
     "GMI_API_KEY":           "gmi",
     "OPENCODE_ZEN_API_KEY":  "opencode-zen",
     "OPENCODE_GO_API_KEY":   "opencode-go",
@@ -609,6 +617,60 @@ def _restore_file_snapshot(path: Path, snapshot: tuple[bytes, int] | None) -> No
         Path(tmp_name).unlink(missing_ok=True)
 
 
+# Browsing. v0.22.2 had no usable browser here and the template seeded
+# `browser.backend: off`. v0.23.4 removed both the built-in browser tools and
+# that key (config step 52); browser_exec is now always offered, and its first
+# use downloads ~170 MB of Chromium into an image that lacks its system
+# libraries. Upstream's documented off switch for headless/Docker deployments
+# is `agent.disabled_toolsets: [browser]` (toolsets.py). The template turns the
+# toolset off unless a remote browser is configured (Browser Use or Browserbase
+# credentials, an explicit browser.cloud_provider, or a CDP URL), which works
+# without a local Chromium. It only ever removes an entry it added itself
+# (BROWSER_POLICY_KEY records that), and once the operator re-enables the
+# toolset natively it never touches it again.
+BROWSER_POLICY_KEY = "_template_browser_policy"
+REMOTE_BROWSER_ENV_KEYS = ("BROWSER_USE_API_KEY", "BROWSERBASE_API_KEY", "BROWSER_CDP_URL")
+
+
+def _remote_browser_configured(config: dict, env_data: dict[str, str]) -> bool:
+    browser = config.get("browser") if isinstance(config.get("browser"), dict) else {}
+    provider = str(browser.get("cloud_provider") or "").strip().lower()
+    if provider and provider != "local":
+        return True
+    if str(browser.get("cdp_url") or "").strip():
+        return True
+    return any(str(env_data.get(k) or os.environ.get(k) or "").strip() for k in REMOTE_BROWSER_ENV_KEYS)
+
+
+def _apply_browser_policy(merged: dict, env_data: dict[str, str]) -> None:
+    browser = merged.get("browser")
+    if isinstance(browser, dict) and (browser.get("backend") is False
+                                      or str(browser.get("backend", "")).strip().lower() == "off"):
+        # The template's own pre-v0.23.4 seed; dead since config step 52.
+        browser = {k: v for k, v in browser.items() if k != "backend"}
+        merged["browser"] = browser
+    agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
+    disabled = agent.get("disabled_toolsets")
+    disabled = [str(x) for x in disabled] if isinstance(disabled, list) else []
+    state = merged.get(BROWSER_POLICY_KEY)
+    if state == "disabled" and "browser" not in disabled:
+        state = "operator"          # re-enabled natively: theirs from now on
+    if state != "operator":
+        if _remote_browser_configured(merged, env_data):
+            if state == "disabled":
+                disabled = [x for x in disabled if x != "browser"]
+            state = "remote" if state in ("disabled", "remote") else state
+        elif "browser" not in disabled:
+            disabled.append("browser")
+            state = "disabled"
+    agent["disabled_toolsets"] = disabled
+    merged["agent"] = agent
+    if state is None:
+        merged.pop(BROWSER_POLICY_KEY, None)
+    else:
+        merged[BROWSER_POLICY_KEY] = state
+
+
 def write_config_yaml(data: dict[str, str], *, reset_model: bool = False, preserve_model: bool = False) -> None:
     """Write config.yaml — deep-merge template defaults with any existing user/cron-managed sections.
 
@@ -729,15 +791,10 @@ def write_config_yaml(data: dict[str, str], *, reset_model: bool = False, preser
     merged_terminal["cwd"] = "/tmp"
     merged["terminal"] = merged_terminal
 
-    # This image has no browser runtime. Keep upstream's explicit opt-out as
-    # the default; preserve a backend the operator configured in Hermes.
-    merged_browser = dict(merged.get("browser") if isinstance(merged.get("browser"), dict) else {})
-    merged_browser.setdefault("backend", "off")
-    merged["browser"] = merged_browser
-
     merged_agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
     merged_agent.setdefault("max_iterations", 50)
     merged["agent"] = merged_agent
+    _apply_browser_policy(merged, data)
 
     # NOTE: we used to pin `session_reset.mode = "both"` here so conversation
     # auto-reset didn't depend on volume age. v2026.9.11 RETIRED the feature:
@@ -1240,6 +1297,7 @@ def _apply_xai_oauth_config(model: str, *, on_config_saved=None) -> None:
     merged_agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
     merged_agent.setdefault("max_iterations", 50)
     merged["agent"] = merged_agent
+    _apply_browser_policy(merged, read_env(ENV_FILE))
     merged["data_dir"] = HERMES_HOME
 
     _write_config_atomic(config_path, merged)
@@ -3276,7 +3334,18 @@ NATIVE_GATEWAY_ACTIONS = ("gateway-start", "gateway-stop", "gateway-restart", "g
 NATIVE_GATEWAY_LIFECYCLE_PATHS = frozenset({
     "/api/gateway/start", "/api/gateway/stop", "/api/gateway/restart",
     "/api/gateway/migrate", "/api/gateway/drain", "/api/webhooks/enable",
+    # v0.23.4's "Move to a single Hermes" card (web_routers/backend_migration.py);
+    # in a container its plan reports unsupported, but apply/restore still stop
+    # and start gateways, so they share the lifecycle lock.
+    "/api/gateway/migrate/backends/apply", "/api/gateway/migrate/backends/restore",
 })
+# v0.23.4 dashboard restore/import routes (web_routers/ops.py, transfer.py).
+# They run `hermes import` with the gateway and dashboard live and skip
+# everything Setup → Backup does around a restore: the pre-restore safety
+# snapshot, stopping both children, the .env sanitising that keeps the
+# dashboard alive, pairing-dir consolidation and the restore-state record that
+# survives a redeploy. Refused here so a restore always takes the safe path.
+NATIVE_RESTORE_PATHS = frozenset({"/api/ops/import", "/api/ops/import-upload", "/api/ops/transfer/restore"})
 NATIVE_SETUP_WRITE_PATHS = frozenset({"/api/config", "/api/env", "/api/model/set"})
 NATIVE_GATEWAY_ONBOARDING_PATH = re.compile(r"/api/messaging/(?:telegram|whatsapp)/onboarding/[^/]+/apply")
 GATEWAY_STOP_TIMEOUT = 70.0
@@ -5107,6 +5176,13 @@ async def route_root(request: Request) -> Response:
 async def route_proxy(request: Request) -> Response:
     """Catch-all: forward any unmatched path to the Hermes dashboard."""
     if err := guard(request): return err
+    if request.method == "POST" and request.url.path in NATIVE_RESTORE_PATHS:
+        return JSONResponse(
+            {"detail": "On this Railway template, restore backups from Setup → Backup & Restore "
+                       "(/setup). It takes a safety snapshot and stops Hermes first.",
+             "error": "use_setup_restore"},
+            status_code=409,
+        )
     settings_write = request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path in NATIVE_SETUP_WRITE_PATHS
     lifecycle_change = request.method == "POST" and (
         request.url.path in NATIVE_GATEWAY_LIFECYCLE_PATHS
