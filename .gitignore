@@ -17,3 +17,5 @@ for-me.md
 CLAUDE.md
 .playwright-mcp
 to-do.md
+# Maintainer working notes for an upgrade (test checklists); not for template users.
+upgrade-*-test-scenarios.md

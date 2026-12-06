@@ -15,7 +15,39 @@ PAYLOAD = Path("/opt/hermes")
 SOURCE = PAYLOAD / "repo"
 ENVIRONMENT = PAYLOAD / "venv"
 WRAPPER = PAYLOAD / "wrapper-venv"
-EXTRAS = ("all", "messaging", "tts-premium", "bedrock", "anthropic", "edge-tts", "vision")
+# v0.23.4's official image bakes fal and documents too. Without fal the first
+# FAL image request builds a PM generation on /data (~90 s); without documents
+# the bundled microsoft-office skill installs python-docx/pptx/openpyxl on first
+# use, because it checks the main interpreter before installing.
+EXTRAS = ("all", "messaging", "tts-premium", "bedrock", "anthropic", "edge-tts", "vision",
+          "fal", "documents")
+
+TEMPLATE_IMPORTS = (
+    ("agent.memory_provider", ("is_core_memory_provider",)),
+    ("agent.secret_scope", ("load_env_file",)),
+    ("gateway.config", ("PlatformConfig",)),
+    ("gateway.config_loader", ("merge_platform_sections",)),
+    ("gateway.pairing", ("_dir_lock_holder", "_matching_ids", "_user_ids_match")),
+    ("gateway.status", ("get_running_pid", "get_running_pid_identity_strict")),
+    ("hermes_cli", ("left_core_migration", "memory_provider_migration")),
+    ("hermes_cli.left_core_migration", ("LEFT_CORE", "defer_startup_notice", "feature_in_use", "plugin_present",
+                                        "recover_at_startup")),
+    ("hermes_cli.auth", ("_auth_store_lock", "_file_lock", "clear_provider_auth", "resolve_provider")),
+    ("hermes_cli.auth_codex", ("_codex_access_token_is_expiring",)),
+    ("hermes_cli.backup", ("_EXCLUDED_DIRS", "_in_excluded_root_dir", "_should_exclude", "run_backup")),
+    ("hermes_cli.backup_staging", ("is_backup_staging",)),
+    ("hermes_cli.config", ("atomic_config_replace",)),
+    ("hermes_cli.profiles_run_elsewhere", ("run_elsewhere_for_home",)),
+    ("hermes_cli.runtime_state", ("recover_publication", "runtime_lock")),
+    ("hermes_constants", ("is_launch_only_env_key", "profile_name_for_home")),
+    ("plugins.memory", ("find_provider_dir",)),
+    ("pm.client", ("sync_venv",)),
+    ("pm.install", ("venv_is_current",)),
+    ("pm.paths", ("repo_root",)),
+    ("pm.recovery", ("refresh_dependencies",)),
+    ("tools.environments.local", ("served_profile_child_env",)),
+    ("tools.skills_sync", ("sync_skills",)),
+)
 
 
 def run(*args: str | Path, **kwargs) -> None:
@@ -93,21 +125,37 @@ from hermes_cli.config import atomic_config_replace
 
 
 def frontends() -> None:
+    from pm import ensure, installed_package
+    from pm.packages import pnpm_env
+
     run(ENVIRONMENT / "bin/python", "-I", SOURCE / "scripts/generate_icons.py",
         "--source", SOURCE, "--out", "/tmp/hermes-icons")
+    # v0.23.4 moved the workspaces from npm to pnpm: node-deps.mjs refuses with
+    # "pnpm is required on PATH". Like the official image, pnpm is a build-only
+    # tool here; its store goes under /root/.hermes/cache/pnpm (pnpm_env), which
+    # the Dockerfile removes with the rest of the build caches.
+    ensure("pnpm", explicit=True)
+    pnpm_dir = installed_package("pnpm").binary.parent
+    env = pnpm_env({**os.environ, "PATH": f"{pnpm_dir}{os.pathsep}{os.environ['PATH']}"})
     run("node", "scripts/build/node-deps.mjs", "--source", SOURCE,
-        "--workspace", "ui-tui", "--workspace", "web")
-    run("node", "scripts/build/tui.mjs", "--source", SOURCE, "--out", "/tmp/hermes-products/tui")
+        "--workspace", "ui-tui", "--workspace", "web", env=env)
+    run("node", "scripts/build/tui.mjs", "--source", SOURCE, "--out", "/tmp/hermes-products/tui", env=env)
     run("node", "scripts/build/web.mjs", "--source", SOURCE,
-        "--icons", "/tmp/hermes-icons", "--out", "/tmp/hermes-products/web")
+        "--icons", "/tmp/hermes-icons", "--out", "/tmp/hermes-products/web", env=env)
     shutil.copytree("/tmp/hermes-products/tui", PAYLOAD / "ui-tui")
     shutil.copytree("/tmp/hermes-products/web", SOURCE / "hermes_cli/web_dist", dirs_exist_ok=True)
     # Keep TypeScript for the native linting feature; bundler dependencies are
     # build inputs, and the compiled TUI includes its runtime JS dependencies.
+    # Under pnpm, node_modules/typescript is a link into the virtual store that
+    # is deleted below, so copy it dereferenced (upstream: `cp -RL`).
     typescript = Path("/tmp/hermes-typescript")
-    shutil.move(SOURCE / "node_modules/typescript", typescript)
-    for name in ("node_modules", "web", "ui-tui"):
-        shutil.rmtree(SOURCE / name)
+    shutil.copytree(SOURCE / "node_modules/typescript", typescript, symlinks=False)
+    for name in ("node_modules", "web", "ui-tui", "apps/shared/node_modules", ".cache"):
+        target = SOURCE / name
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target)
     shutil.move(typescript, SOURCE / "node_modules/typescript")
     (SOURCE / "node_modules/.bin").mkdir()
     (SOURCE / "node_modules/.bin/tsc").symlink_to("../typescript/bin/tsc")
@@ -171,20 +219,26 @@ with tempfile.TemporaryDirectory() as directory:
     # The PM Python embeds SQLite3.53.1. It already includes the WAL-reset fix
     # (SQLite3.51.3/3.53.0); replacing the distro shared library cannot affect it.
     # Exercise Hermes' actual FTS triggers/flush probe, rather than only imports.
+    # v0.23.4 moved session storage behind the persistence interface:
+    # hermes_state is a deprecation shim and hermes_state_repair is gone, so
+    # drive the store and its write-health probe through the public API.
     native_check = f"""
 sys.path.insert(0, {str(SOURCE)!r})
 from pm.environments import activate_dependencies
 activate_dependencies(Path({str(SOURCE)!r}))
-from hermes_state import SessionDB
-from hermes_state_repair import _db_opens_cleanly
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import open_persistence, open_store_admin, profile_scope
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / 'state.db'
-    db = SessionDB(path)
-    assert db._fts_enabled and db._trigram_available
-    db.create_session('image-sqlite-check', 'cli')
-    db.append_message('image-sqlite-check', 'user', 'Hermes SQLite image test')
-    db.close()
-    issue = _db_opens_cleanly(path)
+    store = open_persistence(profile_scope(home=Path(directory)), eager=True)
+    try:
+        store.sessions.create(NewSession(session_id='image-sqlite-check', source='cli'))
+        store.messages.append('image-sqlite-check',
+                              NewMessage.from_live({{'role': 'user', 'content': 'Hermes SQLite image test'}}))
+    finally:
+        store.close()
+    issue = open_store_admin(path).write_health_reason(should_fix=False)
     assert issue is None, issue
     with sqlite3.connect(path) as conn:
         assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
@@ -195,7 +249,9 @@ print(json.dumps({{'python': sys.executable, 'sqlite': sqlite3.sqlite_version,
 """
     check_env = {**os.environ, "HERMES_HOME": "/tmp/hermes-image-check",
                  "HERMES_DISABLE_LAZY_INSTALLS": "1"}
-    expected_sqlite = "3.53.1" if os.environ.get("HERMES_REF") == "v0.22.2" else ""
+    # The PM Python's embedded SQLite per verified release; an override ref only
+    # gets the >= 3.51.3 floor check.
+    expected_sqlite = {"v0.22.2": "3.53.1", "v0.23.4": "3.53.1"}.get(os.environ.get("HERMES_REF", ""), "")
     for executable in (installed_package("python").binary, ENVIRONMENT / "bin/python", WRAPPER / "bin/python"):
         run(executable, "-I", "-c", sqlite_check + native_check, expected_sqlite, env=check_env)
     # Keep the fixed shared library for distro Python and other dynamic clients.
@@ -223,16 +279,21 @@ for directory in (Path('/opt/hermes/bin'), Path('/opt/hermes/repo/.hermes/bin'))
         "from importlib.metadata import version; assert version('hermes-agent') == "
         + repr(tomllib.loads((SOURCE / "pyproject.toml").read_text())["project"]["version"]))
     run(WRAPPER / "bin/python", "-I", "-c", """
-import json, os
+import json, os, re
 from pathlib import Path
 from hermes_cli.version_info import get_version_info
 stamp = json.loads(Path('/opt/hermes/repo/install-stamp.json').read_text())
 info = get_version_info()
 assert info.commit == stamp['commit']
 assert info.base_version == (stamp['baseVersion'] or 'unknown')
-if os.environ.get('HERMES_REF') == 'v0.22.2':
-    assert info.base_version == '0.22.2', info
+ref = os.environ.get('HERMES_REF', '')
+if re.fullmatch(r'v\\d+\\.\\d+\\.\\d+', ref):
+    assert info.base_version == ref[1:], info
 """)
+    # server.py and template_helpers import these Hermes internals directly; a
+    # rename upstream must fail the build, not the first request that needs it.
+    run(ENVIRONMENT / "bin/python", "-I", "-c", "\n".join(
+        f"from {module} import {', '.join(names)}" for module, names in TEMPLATE_IMPORTS), env=check_env)
     run("node", "--version")
     run("npm", "--version")
     run("ffmpeg", "-version", stdout=subprocess.DEVNULL)

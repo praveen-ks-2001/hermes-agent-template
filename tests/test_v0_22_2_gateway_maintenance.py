@@ -95,7 +95,7 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
             await self.server._stop_gateway_for_maintenance()
         self.server.gw.stop.assert_awaited_once()
         args, kwargs = self.server._run_hermes_cli.await_args
-        self.assertEqual(args, ("gateway", "stop"))
+        self.assertEqual(args, ("gateway", "stop", "--yes"))
         self.assertLessEqual(kwargs["timeout"], 70)
         self.assertEqual(self.server._verified_root_gateway_pid.call_count, 3)
         sleep.assert_awaited_once()

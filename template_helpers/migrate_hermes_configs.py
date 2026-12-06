@@ -25,6 +25,13 @@ import hermes_yaml as yaml
 UPSTREAM_MIGRATOR = Path(os.environ.get("HERMES_REPO_ROOT", "/opt/hermes/repo")) / "scripts/docker_config_migrate.py"
 SUPPORT_FLOOR_VERSION = 12  # upstream hermes_cli.config_migrations
 SOUL_REWRITE_VERSION = 41  # upstream _migrate_to_41 touches the entire profile roster
+# Step that turns legacy `disabled: true` MCP entries into `enabled: false`;
+# a migration that stopped before it cannot be expected to have done that.
+MCP_ENABLED_VERSION = 46
+# v0.23.4's hook keeps the steps that succeeded and exits 0 when a later one
+# raises (scripts/docker_config_migrate.py: "migration stopped at v<N>"); the
+# next container start retries the rest. Upstream treats that as a warning.
+PARTIAL_MIGRATION_MARKER = "migration stopped at v"
 # Matches hermes_constants.PROFILE_ID_RE in v0.22.2. Keep in step on bumps.
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -385,10 +392,12 @@ def _rollback(snapshots: list[Snapshot], absent_paths: list[Path]) -> str:
     )
 
 
-def migrate(root: Path, migrator: Path = UPSTREAM_MIGRATOR) -> None:
+def migrate(root: Path, migrator: Path = UPSTREAM_MIGRATOR) -> list[str]:
+    """Migrate every config home; return warnings for the Setup page."""
+    warnings: list[str] = []
     if os.environ.get("HERMES_SKIP_CONFIG_MIGRATION", "").strip().lower() in {"1", "true", "yes", "on"}:
         print("[template-config-migrate] HERMES_SKIP_CONFIG_MIGRATION is set; skipping")
-        return
+        return warnings
     if not migrator.is_file():
         raise RuntimeError(f"Hermes Docker config migrator is missing: {migrator}")
     target_version = _target_config_version(migrator)
@@ -414,10 +423,17 @@ def migrate(root: Path, migrator: Path = UPSTREAM_MIGRATOR) -> None:
             )
             continue
         if stamp is not None and stamp > target_version:
-            raise RuntimeError(
-                f"{config_path} has schema version {stamp}, newer than this Hermes image "
-                f"supports ({target_version}); restore matching data or use a newer image"
-            )
+            # Written by a newer Hermes. v0.23.4 itself loads such a config with
+            # a warning (hermes_cli/config_version_stamp.py) instead of refusing,
+            # and refusing here would leave the bot offline with nothing lost or
+            # fixable. Never downgrade the stamp: re-running a step on a config
+            # already in its new shape can overwrite a user value.
+            message = (f"{config_path} was written by a newer Hermes (config schema {stamp}; this image "
+                       f"knows {target_version}). It is used as-is; settings added by the newer "
+                       "version are ignored.")
+            print(f"[template-config-migrate] WARNING: {message}", file=sys.stderr)
+            warnings.append(message)
+            continue
         if stamp is not None and stamp >= target_version:
             continue
 
@@ -480,20 +496,30 @@ def migrate(root: Path, migrator: Path = UPSTREAM_MIGRATOR) -> None:
                 env["LLM_MODEL"] = ""
             result = subprocess.run(
                 [os.environ.get("HERMES_PYTHON", sys.executable), "-E", "-s", str(migrator)],
-                env=env, stdout=sys.stderr, check=False,
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                encoding="utf-8", errors="replace", check=False,
             )
+            sys.stderr.write(result.stdout or "")
         except Exception as exc:
             failure = f"could not start hook: {exc}"
         if failure is None and result.returncode != 0:
             failure = f"hook exited {result.returncode}"
+        partial = False
         if failure is None:
             try:
                 migrated, new_stamp = _parsed_config(config_path)
             except (OSError, RuntimeError) as exc:
                 migrated, new_stamp = None, None
                 failure = f"cannot read migrated config: {exc}"
-            if migrated is None or new_stamp != target_version:
+            partial = (
+                migrated is not None and new_stamp is not None and new_stamp < target_version
+                and (stamp is None or new_stamp >= stamp)
+                and PARTIAL_MIGRATION_MARKER in (result.stdout or "")
+            )
+            if migrated is None or (new_stamp != target_version and not partial):
                 failure = failure or f"config version did not reach {target_version}"
+            elif partial and new_stamp < MCP_ENABLED_VERSION:
+                pass
             else:
                 servers = migrated.get("mcp_servers")
                 for name in _legacy_disabled_names(config):
@@ -509,12 +535,24 @@ def migrate(root: Path, migrator: Path = UPSTREAM_MIGRATOR) -> None:
                 f"Hermes config migration failed for {home}: {failure}; "
                 f"{restoration} and stopped gateway startup"
             )
+        if partial:
+            # Keep what succeeded (upstream's own contract); the snapshots stay
+            # on the volume and the next boot retries the remaining steps.
+            step = next((line.split(PARTIAL_MIGRATION_MARKER, 1)[1].split(";", 1)[0].strip()
+                         for line in result.stdout.splitlines() if PARTIAL_MIGRATION_MARKER in line), "?")
+            message = (f"Settings migration for {home} stopped at step v{step} (now at schema "
+                       f"{new_stamp} of {target_version}). Hermes started with the steps that "
+                       "succeeded; the rest is retried on the next restart. See deployment logs.")
+            print(f"[template-config-migrate] WARNING: {message}", file=sys.stderr)
+            warnings.append(message)
+    return warnings
 
 
 def main() -> int:
     try:
         home = Path(os.environ["HERMES_HOME"])
-        migrate(home)
+        for warning in migrate(home):
+            print(f"[template-config-migrate] WARNING: {warning}", file=sys.stderr)
     except (KeyError, OSError, RuntimeError) as exc:
         print(f"[template-config-migrate] ERROR: {exc}", file=sys.stderr)
         return 1

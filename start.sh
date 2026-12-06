@@ -53,8 +53,10 @@ unset HERMES_LAZY_INSTALL_TARGET
 # Set HERMES_AUTH_JSON_BOOTSTRAP to the contents of a locally-generated
 # ~/.hermes/auth.json. Written only once — subsequent token refreshes update
 # the file in place on the persistent volume.
+# Created under umask 077 so the tokens are never briefly world-readable
+# between the write and the chmod.
 if [ ! -f /data/.hermes/auth.json ] && [ -n "${HERMES_AUTH_JSON_BOOTSTRAP}" ]; then
-  printf '%s' "${HERMES_AUTH_JSON_BOOTSTRAP}" > /data/.hermes/auth.json
+  (umask 077 && printf '%s' "${HERMES_AUTH_JSON_BOOTSTRAP}" > /data/.hermes/auth.json)
   chmod 600 /data/.hermes/auth.json
 fi
 
@@ -66,10 +68,21 @@ fi
 #                    and the new cross-profile gate makes `--replace` REFUSE a
 #                    pid it cannot prove owns this HERMES_HOME (gateway/run.py
 #                    "Refusing --replace"), which no retry can clear
-#   gateway.sock  -> a stale control socket blocks the fresh bind
+#   gateway.sock  -> a stale control socket blocks the fresh bind; since
+#                    v0.23.4 a failed control-socket bind is FATAL at gateway
+#                    startup, so this sweep is load-bearing
+#   processes.json and each named profile's gateway.pid/processes.json ->
+#                    v0.23.4's own container boot (hermes_cli/container_boot.py
+#                    _STALE_RUNTIME_FILES) clears these per profile: an equal
+#                    PID in a new container is a different process
 # No hermes process can be running here (we are pre-exec in a fresh
-# container), so removing all three unconditionally is safe.
-rm -f /data/.hermes/gateway.pid /data/.hermes/gateway.lock /data/.hermes/gateway.sock
+# container), so removing them unconditionally is safe.
+rm -f /data/.hermes/gateway.pid /data/.hermes/gateway.lock /data/.hermes/gateway.sock \
+      /data/.hermes/processes.json
+for profile in /data/.hermes/profiles/*/; do
+  [ -d "$profile" ] && [ ! -L "${profile%/}" ] || continue
+  rm -f "${profile}gateway.pid" "${profile}processes.json"
+done
 
 
 # HERMES_DASHBOARD_PUBLIC_URL is deliberately NOT exported here. server.py owns
