@@ -993,8 +993,16 @@ DASHBOARD_TRUST_KEYS = (
 # ignore them all — and refuses `hermes backup`/`import` outright. Kept out of
 # both the .env file and the child env (a Railway variable gets a log line).
 CONFIG_BACKEND_KEY = "HERMES_CONFIG_BACKEND"
+# v1.0.x: HERMES_IGNORE_USER_CONFIG=1 (a one-off local debugging switch) makes
+# Hermes refuse every config.yaml write (hermes_cli/config_backend.py
+# user_config_ignored) and `hermes dashboard`/`backup`/`import` exit 1 ("config.yaml
+# is ignored in this run", main_ignored_config.py): Setup could not save, every
+# proxied page 503s and Backup/Restore break. Kept out of the .env file and every
+# child env like the config backend. HERMES_SAFE_MODE only skips plugins/MCP and
+# stays allowed.
+CONFIG_IGNORED_KEY = "HERMES_IGNORE_USER_CONFIG"
 
-ENV_FILE_FORBIDDEN_KEYS = DASHBOARD_KILLING_KEYS + DASHBOARD_TRUST_KEYS + (CONFIG_BACKEND_KEY,)
+ENV_FILE_FORBIDDEN_KEYS = DASHBOARD_KILLING_KEYS + DASHBOARD_TRUST_KEYS + (CONFIG_BACKEND_KEY, CONFIG_IGNORED_KEY)
 
 
 _config_backend_warned = False
@@ -1106,7 +1114,7 @@ def build_hermes_env() -> dict[str, str]:
     # Drop inbound values first: the template is the only thing allowed to
     # decide these (this pop covers a Railway service variable, which lands in
     # our own os.environ; _sanitize_env_file() covers the .env file).
-    for key in DASHBOARD_KILLING_KEYS:
+    for key in (*DASHBOARD_KILLING_KEYS, CONFIG_IGNORED_KEY):
         env.pop(key, None)
     backend = env.get(CONFIG_BACKEND_KEY, "").strip().lower()
     if backend and backend != "file":
@@ -2089,10 +2097,19 @@ class Gateway:
             # ($HERMES_HOME/profiles_run_elsewhere/<profile>.json, e.g. from a
             # restored desktop backup) and a WhatsApp passkey challenge, which
             # cannot be completed from Railway, on a WhatsApp-only gateway.
+            # v1.0.x adds three more: an invalid gateway.api_port
+            # (gateway/run_runtime_listener.py), the gateway's own listener
+            # refusing to start because the public URL turns on sign-in with
+            # no provider (gateway/run_bootstrap.py; build_hermes_env() pairs the
+            # URL with basic-auth credentials, so it needs a hand-made change),
+            # and a dependency repair out of retries (hermes_cli/venv_sync.py;
+            # unreachable while the image is stamped update_mechanism=external).
             msg = ("[gateway] exited (code 78: fatal config) — not respawning. "
-                   "Check the Logs panel for the reason (an invalid platform or "
-                   "multiplexer config, a profile marked as running elsewhere, or a "
-                   "WhatsApp passkey challenge), fix it, then Start the gateway.")
+                   "Check the Logs panel for the reason (an invalid platform, "
+                   "multiplexer or gateway.api_port setting, a profile marked as "
+                   "running elsewhere, a WhatsApp passkey challenge, a dashboard "
+                   "sign-in setting, or a dependency repair that needs "
+                   "`hermes pm repair`), fix it, then Start the gateway.")
             self.logs.append(msg)
             print(msg, flush=True)
             return
@@ -2226,9 +2243,12 @@ class Gateway:
             # A gateway this supervisor did not start currently holds the root
             # pid record (see _stray_gateway_watcher); None when there is none.
             "foreign_pid": self.foreign_pid,
+            # That gateway is the dashboard's Chat-only one (bots and cron off).
+            "chat_only": bool(self.foreign_pid and self.chat_only),
         }
 
     foreign_pid: int | None = None
+    chat_only = False
 
 
 gw = Gateway()
@@ -2246,7 +2266,9 @@ async def _reconcile_stray_gateway() -> None:
     gateway takes over, so a crash is respawned again. Not wanted → a plain
     `hermes gateway stop`, which v0.23.4 refuses while a turn is in flight, so
     a Cron "Run now" or Kanban job finishes first and the stop lands on a
-    later pass. Native dashboard Start/Stop/Restart update desired_running in
+    later pass. Not wanted but Chat-only (v1.0.x `--sessions-only`, no bots or
+    cron) → left alone so dashboard Chat keeps working while the bots are off.
+    Native dashboard Start/Stop/Restart update desired_running in
     route_proxy, so the two UIs agree on what the operator asked for."""
     if (preparation["state"] != "ready" or backup_lock.locked() or lifecycle_lock.locked()
             or gw.state in ("starting", "stopping", "error")):
@@ -2258,8 +2280,22 @@ async def _reconcile_stray_gateway() -> None:
     ours = gw.proc.pid if gw.proc is not None and gw.proc.returncode is None else None
     if pid is None or pid == ours:
         gw.foreign_pid = None
+        gw.chat_only = False
         return
     gw.foreign_pid = pid
+    # v1.0.x runs dashboard Chat (and Cron "Run now") inside a gateway
+    # (dashboard.sessions unset = gateway, hermes_cli/web_server_session_relay.py).
+    # With none running, the dashboard starts `gateway run --idle-exit
+    # --sessions-only`: no messaging platform, no cron ticker, gone after 10 idle
+    # minutes. It does not contradict "stopped" (the bots stay off), and stopping
+    # it only made Chat drop and start it again on every pass, so leave it alone.
+    # A full gateway still replaces it when the bots should run (upstream does the
+    # same: gateway/run_sessions_only.py).
+    try:
+        from gateway.run_sessions_only import running_gateway_is_sessions_only
+        gw.chat_only = await asyncio.to_thread(running_gateway_is_sessions_only, Path(HERMES_HOME), pid)
+    except (ImportError, OSError, ValueError):
+        gw.chat_only = False
     try:
         if await _native_gateway_action_busy(pid):
             return  # a native Start/Stop/Restart is still settling
@@ -2275,6 +2311,8 @@ async def _reconcile_stray_gateway() -> None:
             gw.logs.append(msg)
             print(msg, flush=True)
             await gw.start(write_config=False)
+            return
+        if gw.chat_only:
             return
         rc, output = await _run_hermes_cli("gateway", "stop", timeout=GATEWAY_STOP_TIMEOUT)
         if rc == 0:
@@ -2342,7 +2380,8 @@ async def _prepare_hermes(mode: str) -> bool:
             os.environ.get("HERMES_PYTHON", sys.executable),
             "-E", "-s", str(Path(__file__).parent / "template_helpers" / "prepare_hermes.py"), "--mode", mode,
             env={**{k: v for k, v in os.environ.items()
-                    if k != CONFIG_BACKEND_KEY or v.strip().lower() in ("", "file")},
+                    if k != CONFIG_IGNORED_KEY
+                    and (k != CONFIG_BACKEND_KEY or v.strip().lower() in ("", "file"))},
                  "HERMES_HOME": HERMES_HOME},
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
@@ -2901,11 +2940,11 @@ async def api_oauth_codex_delete(request: Request) -> Response:
             _codex_session = None
             from hermes_cli.auth import clear_provider_auth
             await asyncio.to_thread(clear_provider_auth, "openai-codex")
-            if await dash.start() is False:
+            gateway_ok, dashboard_ok = await _start_children(gateway=was_running and provider != "openai-codex")
+            if not dashboard_ok:
                 raise RuntimeError("Authorization removed, but the dashboard could not restart. Check Logs.")
-            if was_running and provider != "openai-codex":
-                if await gw.start(write_config=False) is False:
-                    raise RuntimeError("Authorization removed, but the gateway could not restart. Check Logs.")
+            if not gateway_ok:
+                raise RuntimeError("Authorization removed, but the gateway could not restart. Check Logs.")
             return JSONResponse({"ok": True})
         except (HermesAPIError, ValueError, OSError, RuntimeError) as exc:
             # Restore UI access, but never restart inference with uncertain auth.
@@ -3463,11 +3502,11 @@ async def api_dependencies_apply(request: Request):
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             await dash.start()
             return JSONResponse({"error": str(exc)}, status_code=503)
-        if await dash.start() is False:
+        gateway_ok, dashboard_ok = await _start_children(gateway=was_running)
+        if not dashboard_ok:
             return JSONResponse({"error": "Dashboard could not restart. Check deployment logs."}, status_code=503)
-        if was_running:
-            if await gw.start(write_config=False) is False:
-                return JSONResponse({"error": "Gateway could not restart. Check Logs."}, status_code=503)
+        if not gateway_ok:
+            return JSONResponse({"error": "Gateway could not restart. Check Logs."}, status_code=503)
     return JSONResponse({"ok": True})
 
 
@@ -4051,6 +4090,20 @@ def _manual_backup_job_public(job: dict) -> dict:
     return result
 
 
+def build_maintenance_env() -> dict[str, str]:
+    """build_hermes_env() for the template's own maintenance CLI runs (stop, backup, import).
+
+    v1.0.x boot bootstrap re-checks default catalog plugins on EVERY `hermes` start
+    (boot_bootstrap._recheck_default_plugins) and may spawn a detached installer
+    that writes plugins/, installs/ and config.yaml and takes no ownership lock,
+    so `hermes import`'s exclusive maintenance does not keep it out. A restore's
+    own pre-restore `hermes backup` could start one seconds before the import.
+    Upstream's documented opt-out turns that off for these runs only; backup and
+    import never install anything themselves. Preparation installs defaults instead.
+    """
+    return {**build_hermes_env(), "HERMES_DISABLE_LAZY_INSTALLS": "1"}
+
+
 async def _run_hermes_cli(*args: str, timeout: float = BACKUP_SUBPROCESS_TIMEOUT) -> tuple[int, str]:
     """Run a `hermes <args>` subcommand, capturing combined stdout+stderr.
 
@@ -4065,7 +4118,7 @@ async def _run_hermes_cli(*args: str, timeout: float = BACKUP_SUBPROCESS_TIMEOUT
             "hermes", *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            env=build_hermes_env(),
+            env=build_maintenance_env(),
             start_new_session=True,
         )
     except OSError as e:
@@ -4314,7 +4367,7 @@ async def _manual_backup_run(job_id: str) -> None:
     _, archive, log_path = _manual_backup_paths(job_id)
     proc = None
     try:
-        env = {**build_hermes_env(), "PYTHONUNBUFFERED": "1"}
+        env = {**build_maintenance_env(), "PYTHONUNBUFFERED": "1"}
         with log_path.open("wb") as stream:
             os.fchmod(stream.fileno(), 0o600)
             proc = await asyncio.create_subprocess_exec(
@@ -4799,11 +4852,10 @@ async def api_backup_restore(request: Request) -> Response:
                 preparation.update(previous_preparation)
                 restarted = previous_preparation["state"] == "ready" and not previous_preparation.get("requires_restore")
                 if restarted:
-                    if await dash.start() is False:
+                    _, dashboard_ok = await _start_children(gateway=gateway_was_running and is_config_complete())
+                    if not dashboard_ok:
                         preparation.update(state="failed", phase="failed", requires_restore=False,
                                            message="Nothing was restored, but Dashboard could not restart. Retry preparation after checking deployment logs.")
-                    elif gateway_was_running and is_config_complete():
-                        await gw.start(write_config=False)
                 reason = next((line.strip() for line in output.splitlines()
                                if "Import refused" in line or "Error:" in line), "Hermes refused the archive.")
                 return JSONResponse(
@@ -5327,6 +5379,23 @@ def _pre_upgrade_warning() -> str | None:
     return None
 
 
+async def _start_children(*, gateway: bool, write_config: bool = False) -> tuple[bool, bool]:
+    """Start the gateway (when wanted) and then the dashboard; return (gateway_ok, dashboard_ok).
+
+    Gateway first: a v1.0.x dashboard keeps a session-relay socket to its
+    profile's gateway and starts a Chat-only one when none is running
+    (hermes_cli/web_server_session_relay.py). Started after ours, it finds ours
+    starting and attaches (gateway_runtime.ensure_gateway_runtime waits for a
+    pending owner) instead of booting a second gateway that --replace would kill.
+    A gateway failure never keeps the dashboard down: both are always attempted.
+    """
+    gateway_ok = True
+    if gateway:
+        gateway_ok = await gw.start(write_config=write_config) is not False
+    dashboard_ok = await dash.start() is not False
+    return gateway_ok, dashboard_ok
+
+
 async def _initialize_hermes(mode: str = "startup"):
     async with backup_lock, lifecycle_lock:
         try:
@@ -5368,13 +5437,14 @@ async def _initialize_hermes(mode: str = "startup"):
                 _consolidate_pairing_dirs()
                 if pending:
                     _write_restore_state(None)
-            if await dash.start() is False:
-                raise RuntimeError("Dashboard could not start. Check deployment logs.")
-            if is_config_complete():
-                if await gw.start() is False:
-                    raise RuntimeError("Gateway could not start. Check Logs.")
-            else:
+            complete = is_config_complete()
+            if not complete:
                 print("[server] Configure a provider and model in Setup to start the gateway.", flush=True)
+            gateway_ok, dashboard_ok = await _start_children(gateway=complete, write_config=True)
+            if not dashboard_ok:
+                raise RuntimeError("Dashboard could not start. Check deployment logs.")
+            if not gateway_ok:
+                raise RuntimeError("Gateway could not start. Check Logs.")
         except Exception as exc:
             preparation.update(state="failed", phase="failed", message=str(exc))
             print(f"[preparation] ERROR: {exc}", flush=True)

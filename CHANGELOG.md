@@ -27,6 +27,8 @@ release.
 - Matrix, including encrypted rooms, works without installing packages on first use.
 - Hermes' default plugins, including the Google plugin that now provides Gemini, are installed while Hermes starts, so Google AI Studio works on a brand-new install. The first start after upgrading takes a little longer while they download.
 - Old copies of plugin dependencies that Hermes no longer uses are deleted at startup, so the volume no longer slowly fills up after upgrades. Your own files are never touched.
+- Chat in the dashboard now runs through the same Hermes program as your bots. While the gateway is stopped in Setup, Hermes starts a chat-only helper so Chat keeps working; messaging bots and scheduled jobs stay off, and Status says so.
+- When Hermes stops the gateway because of a setting it cannot run with, the Logs message names Hermes v1.0.3's new reasons.
 
 ## release/v0.23.4/1 — November 28, 2026
 **Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**

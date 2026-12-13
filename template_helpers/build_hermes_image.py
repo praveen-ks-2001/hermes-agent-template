@@ -30,6 +30,7 @@ TEMPLATE_IMPORTS = (
     ("gateway.config", ("PlatformConfig",)),
     ("gateway.config_loader", ("merge_platform_sections",)),
     ("gateway.pairing", ("_dir_lock_holder", "_matching_ids", "_user_ids_match")),
+    ("gateway.run_sessions_only", ("running_gateway_is_sessions_only",)),
     ("gateway.status", ("get_running_pid", "get_running_pid_identity_strict")),
     ("hermes_cli", ("left_core_migration", "memory_provider_migration")),
     # List the functions prepare_hermes CALLS, not only their module: v1.0.x
