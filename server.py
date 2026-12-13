@@ -2379,7 +2379,14 @@ async def _prepare_hermes(mode: str) -> bool:
         proc = await asyncio.create_subprocess_exec(
             os.environ.get("HERMES_PYTHON", sys.executable),
             "-E", "-s", str(Path(__file__).parent / "template_helpers" / "prepare_hermes.py"), "--mode", mode,
-            env={**{k: v for k, v in os.environ.items()
+            # TMPDIR: build_hermes_env() pins /tmp for the children; the worker
+            # needs it too. Without one, Hermes points every profile child env
+            # (migrator, integration checks, v1.0.x default-plugin installs) at
+            # $HERMES_HOME/cache/scratch on the volume and spawns a detached
+            # scratch pruner (hermes_constants.apply_scratch_tmp_env); an inherited
+            # value is respected.
+            env={"TMPDIR": "/tmp",
+                 **{k: v for k, v in os.environ.items()
                     if k != CONFIG_IGNORED_KEY
                     and (k != CONFIG_BACKEND_KEY or v.strip().lower() in ("", "file"))},
                  "HERMES_HOME": HERMES_HOME},
@@ -4754,6 +4761,16 @@ async def api_backup_restore(request: Request) -> Response:
             # A snapshot missing a live database is not an undo copy, so treat
             # it the same as a failed one and refuse to touch live state.
             snap_problem = _incomplete_backup_reason(snap_path) if rc == 0 else None
+            if rc != 0 or snap_problem:
+                # The snapshot is taken while the bot still runs, so a file it
+                # rewrites mid-copy makes `hermes backup` report "incomplete"
+                # (seen once on v1.0.3 right after a gateway start). Nothing has
+                # been touched yet: one more attempt before giving up.
+                print("[restore] safety snapshot incomplete; retrying once", flush=True)
+                snap_path.unlink(missing_ok=True)
+                await asyncio.sleep(3)
+                rc, output = await _run_hermes_cli("backup", "-o", str(snap_path))
+                snap_problem = _incomplete_backup_reason(snap_path) if rc == 0 else None
             if rc != 0 or snap_problem:
                 detail = snap_problem or "the backup command failed"
                 snap_path.unlink(missing_ok=True)

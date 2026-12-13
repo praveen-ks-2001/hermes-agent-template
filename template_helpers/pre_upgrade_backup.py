@@ -63,8 +63,19 @@ STAGING_DIR_RE = re.compile(r"\.hermes-backup-stage-[0-9a-f]{32}\Z")
 # --- template bookkeeping (all inside backups/, which no backup includes) ---
 RECORD_NAME = "pre-upgrade.json"
 MARKER_NAME = "last-hermes-ref"
-ARCHIVE_GLOB = "pre-upgrade-*.zip"
-ARCHIVE_RE = re.compile(r"pre-upgrade-\d{8}T\d{6}Z-to-[A-Za-z0-9._-]+\.zip\Z")
+# Archives are named upgrade-backup-* since v1.0.3. Going BACK runs the older
+# release's own copy of this step, and v0.23.4's removes every other
+# "pre-upgrade-*.zip" (and its alias) to keep one: under the old name, rolling
+# back deleted the very backup the rollback needs. Its glob cannot see this name.
+# Both names are still read, so an older release's archive stays managed here.
+ARCHIVE_PREFIX = "upgrade-backup"
+ARCHIVE_GLOBS = ("upgrade-backup-*.zip", "pre-upgrade-*.zip")
+ARCHIVE_RE = re.compile(r"(?:upgrade-backup|pre-upgrade)-\d{8}T\d{6}Z-to-[A-Za-z0-9._-]+\.zip\Z")
+# The newest ten are kept (maintainer's choice; each is a full copy, and
+# create_backup() checks free space first). At least two must stay: after a
+# rollback the older release's archive of the newer data is newest, and the one
+# that rollback restores is next.
+ARCHIVES_KEPT = 10
 # Same shape as the Setup safety snapshots, so the OLD release's Setup lists it for download.
 ALIAS_RE = re.compile(r"pre-restore-\d+-[0-9a-f]+\.zip\Z")
 FREE_SPACE_MARGIN = 64 * 1024 * 1024
@@ -281,10 +292,12 @@ def _same_inode(a: Path, b: Path) -> bool:
 
 
 def _remove_older_archives(backups: Path, keep: Path) -> None:
-    """Keep only the newest automatic backup (and its alias): each one is a full copy."""
-    for old in backups.glob(ARCHIVE_GLOB):
-        if old == keep or not ARCHIVE_RE.match(old.name):
-            continue
+    """Keep the ARCHIVES_KEPT newest automatic backups (and aliases): each one is a full copy."""
+    archives = {p for pattern in ARCHIVE_GLOBS for p in backups.glob(pattern) if ARCHIVE_RE.match(p.name)}
+    archives.discard(keep)
+    # mtime is the backup's start (create_backup sets it), so newest first.
+    older = sorted(archives, key=lambda p: p.stat().st_mtime, reverse=True)[ARCHIVES_KEPT - 1:]
+    for old in older:
         for alias in backups.glob("pre-restore-*.zip"):
             if ALIAS_RE.match(alias.name) and _same_inode(alias, old):
                 alias.unlink(missing_ok=True)
@@ -347,7 +360,7 @@ def create_backup(home: Path, target: str, previous: str | None) -> dict:
         problem = verify_archive(partial, archived)
         if problem:
             raise RuntimeError(problem)
-        final = backups / f"pre-upgrade-{stamp}-to-{safe_target}.zip"
+        final = backups / f"{ARCHIVE_PREFIX}-{stamp}-to-{safe_target}.zip"
         os.replace(partial, final)
         alias = backups / f"pre-restore-{int(started)}-{secrets.token_hex(4)}.zip"
         try:

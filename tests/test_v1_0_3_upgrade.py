@@ -239,7 +239,9 @@ class RestoreRerunTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.server._prepare_hermes = AsyncMock(return_value=False)
         self.imports = []
 
-    async def _restore(self, *import_results):
+    async def _restore(self, *import_results, snapshot_results=None):
+        """snapshot_results: per `hermes backup` call, an (rc, output) to return
+        instead of writing a good archive, or None for a good one."""
         import io
         import zipfile
         from starlette.datastructures import UploadFile
@@ -248,6 +250,8 @@ class RestoreRerunTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
             zf.writestr("config.yaml", "_config_version: 54\n")
         upload = UploadFile(filename="backup.zip", file=io.BytesIO(incoming.getvalue()))
         results = list(import_results)
+        snapshots = list(snapshot_results or [])
+        self.snapshot_attempts = 0
 
         class Restore:
             async def form(self):
@@ -255,6 +259,10 @@ class RestoreRerunTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
 
         async def cli(*args, **kwargs):
             if args[0] == "backup":
+                self.snapshot_attempts += 1
+                canned = snapshots.pop(0) if snapshots else None
+                if canned is not None:
+                    return canned
                 with zipfile.ZipFile(args[2], "w") as zf:
                     zf.writestr("config.yaml", "_config_version: 58\n")
                 return 0, "ok"
@@ -282,6 +290,14 @@ class RestoreRerunTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("memory provider", json.loads(response.body)["warning"])
         self.assertFalse(self.server.preparation.get("requires_restore"))
+
+    async def test_an_incomplete_safety_snapshot_is_retried_once(self):
+        # The snapshot runs while the bot is live; a file rewritten mid-copy
+        # makes it "incomplete" once. Nothing is touched yet, so retry.
+        response = await self._restore((0, "Done."), snapshot_results=[(1, "Backup incomplete"), None])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(self.imports), 1)
+        self.assertEqual(self.snapshot_attempts, 2)
 
     async def test_other_failures_still_ask_for_the_safety_snapshot(self):
         response = await self._restore((1, "Import incomplete: 3 file(s) were not restored. Fix the cause and re-run the import."))
@@ -316,9 +332,27 @@ class IgnoredConfigTests(ConfigSafetyFixture, unittest.TestCase):
         self.assertEqual(env["HERMES_SAFE_MODE"], "1")  # plugins/MCP-only debugging stays allowed
 
     def test_exit_78_message_names_the_new_v1_causes(self):
-        source = (ROOT / "server.py").read_text(encoding="utf-8")
+        import asyncio
+
+        class Stdout:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        class Proc:  # weak-referenceable, like asyncio's Process (Gateway._planned_stops)
+            pid, returncode, stdout = 1234, 78, Stdout()
+
+            async def wait(self):
+                return 78
+        gw = self.server.gw
+        gw.proc = Proc()
+        asyncio.run(gw._drain(gw.proc))
+        message = gw.logs[-1]
+        self.assertEqual(gw.state, "crashed")
         for cause in ("gateway.api_port", "dashboard sign-in setting", "hermes pm repair"):
-            self.assertIn(cause, source)
+            self.assertIn(cause, message)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,12 @@ class MigrationFixture:
         self.addCleanup(self.tmp.cleanup)
         self.home = (Path(self.tmp.name) / ".hermes").resolve()
         self.home.mkdir()
+        # Like the preparation worker (server._prepare_hermes): with no TMPDIR,
+        # v1.0.x profile child envs spawn a detached scratch pruner that writes
+        # into this temp home while it is being cleaned up.
+        environ = patch.dict(os.environ, {"TMPDIR": tempfile.gettempdir()})
+        environ.start()
+        self.addCleanup(environ.stop)
 
     def profile(self, name: str, config: str | None = None) -> Path:
         home = self.home / "profiles" / name

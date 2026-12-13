@@ -7,6 +7,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import time
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -159,19 +161,58 @@ class ArchiveTests(unittest.TestCase):
         finally:
             db.close()
 
-    def test_alias_lets_older_setup_list_it_and_only_one_backup_is_kept(self):
-        self.assertEqual(self.run_script("v0.23.4").returncode, 0)
-        first = backup.read_record(self.home)
-        (self.home / "backups" / backup.MARKER_NAME).write_text("v0.23.4\n")
-        self.assertEqual(self.run_script("v0.24.0").returncode, 0)
-        second = backup.read_record(self.home)
+    def test_alias_lets_older_setup_list_it_and_earlier_backups_are_kept(self):
         backups = self.home / "backups"
-        self.assertFalse((backups / first["file"]).exists())
-        self.assertFalse((backups / first["alias"]).exists())
+        records = []
+        for previous, target in ((None, "v0.23.4"), ("v0.23.4", "v1.0.3"), ("v1.0.3", "v1.1.0")):
+            if previous:
+                (backups / backup.MARKER_NAME).write_text(previous + "\n")
+                time.sleep(1.1)  # archive names and mtimes are per second
+            self.assertEqual(self.run_script(target).returncode, 0)
+            records.append(backup.read_record(self.home))
+        # Rolling back restores an earlier one, so none of three is removed.
+        for record in records:
+            self.assertTrue((backups / record["file"]).exists())
+            self.assertTrue((backups / record["alias"]).exists())
+        second = records[-1]
         alias, archive = backups / second["alias"], backups / second["file"]
         self.assertTrue(backup.ALIAS_RE.match(alias.name))
         self.assertEqual(os.stat(alias).st_ino, os.stat(archive).st_ino)  # no second copy on disk
-        self.assertEqual(second["from"], "v0.23.4")
+        self.assertEqual(second["from"], "v1.0.3")
+        self.assertTrue(archive.name.startswith("upgrade-backup-"))
+
+    def test_only_the_ten_newest_automatic_backups_are_kept(self):
+        backups = self.home / "backups"
+        backups.mkdir(parents=True, exist_ok=True)
+        made = []
+        for i in range(12):  # 0 is the oldest; both naming schemes count
+            prefix = "pre-upgrade" if i < 2 else "upgrade-backup"
+            archive = backups / f"{prefix}-202612{i + 1:02d}T000000Z-to-v1.{i}.0.zip"
+            archive.write_bytes(b"zip")
+            alias = backups / f"pre-restore-{1000 + i}-{i:08x}.zip"
+            os.link(archive, alias)
+            os.utime(archive, (1_000_000 + i, 1_000_000 + i))
+            made.append((archive, alias))
+        backup._remove_older_archives(backups, made[-1][0])
+        self.assertEqual(backup.ARCHIVES_KEPT, 10)
+        for archive, alias in made[:2]:
+            self.assertFalse(archive.exists())
+            self.assertFalse(alias.exists())
+        for archive, alias in made[2:]:
+            self.assertTrue(archive.exists())
+            self.assertTrue(alias.exists())
+
+    def test_v0_23_4_rollback_cleanup_cannot_delete_this_backup(self):
+        # Rolling back runs v0.23.4's own copy of this step, whose cleanup is
+        # (verbatim, template_helpers/pre_upgrade_backup.py at 99183d4):
+        old_glob = "pre-upgrade-*.zip"
+        old_re = re.compile(r"pre-upgrade-\d{8}T\d{6}Z-to-[A-Za-z0-9._-]+\.zip\Z")
+        self.assertEqual(self.run_script("v1.0.3").returncode, 0)
+        record = backup.read_record(self.home)
+        backups = self.home / "backups"
+        self.assertEqual(list(backups.glob(old_glob)), [])
+        self.assertIsNone(old_re.match(record["file"]))
+        self.assertTrue(backup.ARCHIVE_RE.match("pre-upgrade-20261128T000000Z-to-v0.23.4.zip"))  # still managed here
 
     def test_nothing_is_taken_twice_or_on_a_fresh_volume(self):
         self.assertEqual(self.run_script().returncode, 0)
@@ -192,7 +233,7 @@ class ArchiveTests(unittest.TestCase):
             backup.run(self.home, "v0.23.4")
         record = backup.read_record(self.home)
         self.assertEqual(record["status"], "skipped")
-        self.assertFalse(list((self.home / "backups").glob("pre-upgrade-*.zip")))
+        self.assertFalse([p for g in backup.ARCHIVE_GLOBS for p in (self.home / "backups").glob(g)])
         self.assertFalse(list((self.home / "backups").glob(".pre-upgrade-*")))
 
 
@@ -213,7 +254,7 @@ class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCa
 
         async def prepare(mode):
             order.append(f"prepare:{mode}")
-            self.assertTrue(list((self.home / "backups").glob("pre-upgrade-*.zip")))
+            self.assertTrue(list((self.home / "backups").glob("upgrade-backup-*.zip")))
             return True
 
         self.server._run_pre_upgrade_backup = backup_step

@@ -37,6 +37,7 @@ release.
 
 ### Improvements
 - Backup advice now appears at the top of the deploy logs on every start and on the Backup & Restore page: download a backup before upgrading, and to go back, redeploy the previous release and restore it there.
+- Going back to the previous release no longer deletes the automatic pre-upgrade backup from the volume; the older Setup lists it under Safety Snapshots. The 10 most recent automatic backups are kept.
 
 ## release/v0.23.4/1 — November 28, 2026
 **Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**
