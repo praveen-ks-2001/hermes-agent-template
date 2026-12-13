@@ -2591,42 +2591,20 @@ def get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
-_HERMES_SESSION_TOKEN_RE = re.compile(r'__HERMES_SESSION_TOKEN__\s*=\s*"([^"]*)"')
-
-
 async def _get_hermes_session_token() -> str:
-    """Scrape the dashboard's own ephemeral session token from its SPA shell.
+    """The dashboard session token for the template's own server-to-server calls.
 
-    Hermes gates every non-public ``/api/*`` route behind a per-process
-    random ``_SESSION_TOKEN`` — a legacy check in hermes_cli/web_server.py's
-    ``auth_middleware`` that's SEPARATE from (and still active alongside) the
-    OAuth gate that invariant 3 already covers. Loopback bind only turns off
-    the OAuth gate (``auth_required``); it does not exempt this token check.
-    A tokenless call like a plain server-to-server POST 401s unconditionally.
-
-    The only way to obtain a valid token without a browser is the same way
-    the SPA itself does: on a loopback (ungated) bind, hermes injects it into
-    every served HTML shell as ``window.__HERMES_SESSION_TOKEN__="..."``
-    (hermes_cli/web_server.py's ``_serve_index``). That HTML-serving catch-all
-    route is not under ``/api/``, so it is never itself gated — no chicken-
-    and-egg problem. Not cached: cheap (one loopback GET), and self-heals
-    across a dashboard restart (which rotates the token) without needing
-    invalidation logic. Re-verify the injected variable name against
-    hermes_cli/web_server.py on a Hermes version bump — if it's ever renamed
-    or removed, this degrades to the pre-existing "no token" 401 handled
-    below, not a crash.
+    The template provisions it (build_dashboard_env → HERMES_DASHBOARD_SESSION_TOKEN,
+    which hermes' resolve_session_token() adopts), so there is nothing to discover.
+    It used to be scraped from the served SPA shell, but v1.0.x stopped injecting
+    ``__HERMES_SESSION_TOKEN__`` into dashboard HTML (web_server_surface.py:
+    html_token=False) and ungated /auth/password-login now 403s, which left every
+    call below unauthenticated without a public domain. Sent as
+    X-Hermes-Session-Token it is accepted ungated (web_server.py
+    _has_valid_session_token) and gated (the session-token provider,
+    dashboard_auth/middleware.py). Async only for its callers' shape.
     """
-    client = get_http_client()
-    resp = await client.get(f"{HERMES_DASHBOARD_URL}/", timeout=httpx.Timeout(10.0))
-    if resp.status_code != 200:
-        # Gated mode (invariant 8): `/` 302s to the login page, so there is no
-        # SPA shell and no token to scrape. Callers authenticate with the
-        # HermesSession cookies instead. Returning "" rather than raising keeps
-        # that a normal path — raise_for_status() here made every provider pin
-        # fail with "Could not fetch a Hermes session token".
-        return ""
-    match = _HERMES_SESSION_TOKEN_RE.search(resp.text)
-    return match.group(1) if match else ""
+    return _DASHBOARD_SESSION_TOKEN
 
 
 async def set_active_model_via_hermes(
@@ -2668,10 +2646,7 @@ async def set_active_model_via_hermes(
     human-readable warning string on failure, or None on success.
     """
     client = get_http_client()
-    try:
-        session_token = await _get_hermes_session_token()
-    except httpx.HTTPError as e:
-        return f"Could not fetch a Hermes session token to pin {provider_id} ({e}); using auto-resolution instead."
+    session_token = await _get_hermes_session_token()
 
     async def _post(session: dict[str, str]) -> httpx.Response:
         """One attempt, authenticated for whichever mode the dashboard is in.
@@ -3714,8 +3689,11 @@ async def api_pairing_approved(request: Request):
     return JSONResponse({"approved": out})
 
 
-# These names mirror gateway/pairing.py's _PLATFORM_ALLOWLIST_ENV at v2026.9.24.
-# The gateway authorizes pairing and static allowlists as a union. Removing a
+# These names mirror each platform's allowlist variable (PlatformEntry.
+# allowed_users_env in its plugins/platforms/<name>/ manifest since v1.0.x).
+# Entries for platforms that left core (feishu, dingtalk, wecom, weixin, qqbot,
+# yuanbao) are their former in-core names; their catalog plugins are external and
+# unverified here. The gateway authorizes pairing and static allowlists as a union. Removing a
 # pairing row cannot honestly be called a revoke while another grant remains.
 _PAIRING_ALLOWLIST_ENV = {
     "telegram": "TELEGRAM_ALLOWED_USERS", "discord": "DISCORD_ALLOWED_USERS",
@@ -4934,8 +4912,9 @@ BACK_TO_SETUP_WIDGET = (
 # Dashboard actions that can install software at runtime. Their persistence is
 # provider-specific: PM selections and tool installs can live on the data
 # volume, while some provider hooks still mutate the disposable image.
-# MCP catalog install is deliberately NOT here: it installs under
-# $HERMES_HOME/mcp-installs on the volume, so it does survive a redeploy.
+# The MCP catalog install route is gone (v1.0.x answers 410 at
+# /api/mcp/catalog/install); MCP servers installed earlier under
+# $HERMES_HOME/mcp-installs stay on the volume and keep working.
 _IN_CONTAINER_INSTALL_RE = re.compile(
     r"^/api/(?:memory/providers/[^/]+/setup|tools/toolsets/[^/]+/post-setup)$"
 )
@@ -4957,6 +4936,12 @@ _IN_CONTAINER_INSTALL_RE = re.compile(
 # moment. The POST warning below now describes mixed persistence accurately.
 _IN_CONTAINER_INSTALL_PUT_RE = re.compile(r"^/api/tools/toolsets/[^/]+$")
 
+# Catalog plugin installs from the dashboard: v1.0.x's Messaging setup installs
+# official/verified platform plugins on pick (web_routers/messaging.py), through
+# the same installer as the agent-plugins route. Both land in
+# $HERMES_HOME/plugins + installs/ on the volume, so log-only (no confirm()).
+_PLUGIN_INSTALL_RE = re.compile(r"^/api/(?:messaging/catalog/[^/]+/install|dashboard/agent-plugins/install)$")
+
 
 def _in_container_install_kind(method: str, path: str) -> str | None:
     """Name the in-container install this request starts, or None.
@@ -4970,6 +4955,8 @@ def _in_container_install_kind(method: str, path: str) -> str | None:
         return "warned"
     if verb == "PUT" and _IN_CONTAINER_INSTALL_PUT_RE.match(path):
         return "install-on-enable"
+    if verb == "POST" and _PLUGIN_INSTALL_RE.match(path):
+        return "plugin-install"
     return None
 
 # Warn without claiming every install vanishes on redeploy. The upstream
@@ -5150,6 +5137,30 @@ It may still be starting up, or it may have crashed.</p>
 </body></html>""" % HERMES_DASHBOARD_PORT
 
 
+# v1.0.x shows "this dashboard is deprecated: run `hermes gateway migrate
+# --backends` / `hermes webapp`" on every native page
+# (web/src/components/DashboardDeprecatedBanner.tsx). Those commands do not apply
+# here: the template runs the dashboard itself. Hidden, not removed upstream.
+HIDE_DEPRECATION_BANNER_CSS = '<style>[data-testid="dashboard-deprecated-banner"]{display:none!important}</style>'
+
+
+def _ungated_token_script() -> str:
+    """The page's session token when hermes' sign-in gate is off (no public domain).
+
+    v1.0.x stopped putting it into dashboard HTML (web_server_surface.py
+    html_token=False): an ungated tab must hold a terminal-printed launch link
+    instead, which never reaches a browser here, so every page showed "Open Hermes
+    from your terminal". Our own login protects this page, exactly as before,
+    when hermes injected the token itself. The inline script runs before the
+    SPA's deferred module, whose adoptLaunchSession() then finds it. A gated
+    dashboard (RAILWAY_PUBLIC_DOMAIN set) signs the tab in itself and uses
+    tickets, so nothing is added there.
+    """
+    if hermes_dashboard_public_url():
+        return ""
+    return f"<script>window.__HERMES_SESSION_TOKEN__={json.dumps(_DASHBOARD_SESSION_TOKEN)};</script>"
+
+
 async def _proxy_to_dashboard(request: Request) -> Response:
     """Forward an authenticated request to the Hermes dashboard subprocess.
 
@@ -5224,13 +5235,15 @@ async def _proxy_to_dashboard(request: Request) -> Response:
     content_type = upstream.headers.get("content-type", "").lower()
 
     # Inject the "← Setup" widget into HTML pages so users can always return,
-    # plus the immutable-install confirm shim (see IMMUTABLE_INSTALL_WARNING_JS).
+    # plus the immutable-install confirm shim (see IMMUTABLE_INSTALL_WARNING_JS),
+    # the deprecation-banner hide and, ungated only, the page's session token.
     if "text/html" in content_type and b"</body>" in content:
         try:
             text = content.decode("utf-8", errors="replace")
             text = text.replace(
                 "</body>",
-                BACK_TO_SETUP_WIDGET + IMMUTABLE_INSTALL_WARNING_JS + "</body>",
+                _ungated_token_script() + HIDE_DEPRECATION_BANNER_CSS
+                + BACK_TO_SETUP_WIDGET + IMMUTABLE_INSTALL_WARNING_JS + "</body>",
                 1,
             )
             content = text.encode("utf-8")
@@ -5267,6 +5280,14 @@ async def route_root(request: Request) -> Response:
 async def route_proxy(request: Request) -> Response:
     """Catch-all: forward any unmatched path to the Hermes dashboard."""
     if err := guard(request): return err
+    if request.method == "POST" and request.url.path == "/auth/logout":
+        # The native Log out (shown because hermes' sign-in gate is on behind our
+        # login). v1.0.x's logout also revokes that dashboard session, which is
+        # the one HermesSession shares for every proxied request, so forwarding it
+        # produced an error page until the next re-login. Our login is the real
+        # gate: sign out of the template instead. The SPA then loads /login,
+        # which guard() sends to /setup/login.
+        return await logout(request)
     if request.method == "POST" and request.url.path in NATIVE_RESTORE_PATHS:
         return JSONResponse(
             {"detail": "On this Railway template, restore backups from Setup → Backup & Restore "
@@ -5309,6 +5330,8 @@ async def route_proxy(request: Request) -> Response:
         # install itself most likely lands on the volume.
         print(f"[proxy] toolset enable may trigger an install-on-enable: "
               f"{request.method} {request.url.path} (hermes >= v2026.8.13)", flush=True)
+    elif kind == "plugin-install":
+        print(f"[proxy] plugin install requested: {request.url.path} — installs onto the volume", flush=True)
     return await _proxy_to_dashboard(request)
 
 
@@ -5512,9 +5535,10 @@ async def lifespan(app):
 # Auth model (matches the HTTP proxy):
 #   * Edge: our HMAC cookie via _is_authenticated. WebSocket inherits .cookies
 #     from starlette HTTPConnection so the same helper works unchanged.
-#   * Upstream: hermes's own ?token=<_SESSION_TOKEN> query param. The SPA
-#     fetches that token via /api/auth/session-token and includes it in the
-#     WS URL, so we just forward path + query verbatim.
+#   * Upstream: the SPA puts its credential in the WS URL (a single-use
+#     ?ticket= when hermes' sign-in gate is on, else the session token
+#     _ungated_token_script() hands the page), so we just forward path + query
+#     verbatim.
 PROXIED_WS_PATHS = ("/api/pty", "/api/ws", "/api/events", "/api/console", "/api/plugins/*")
 
 # Mirrors hermes' own ws_max_size (v2026.8.3, web_server.py:362) so this proxy

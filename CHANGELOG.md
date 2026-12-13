@@ -29,6 +29,9 @@ release.
 - Old copies of plugin dependencies that Hermes no longer uses are deleted at startup, so the volume no longer slowly fills up after upgrades. Your own files are never touched.
 - Chat in the dashboard now runs through the same Hermes program as your bots. While the gateway is stopped in Setup, Hermes starts a chat-only helper so Chat keeps working; messaging bots and scheduled jobs stay off, and Status says so.
 - When Hermes stops the gateway because of a setting it cannot run with, the Logs message names Hermes v1.0.3's new reasons.
+- Hermes v1.0.3 marks its dashboard as deprecated with a banner pointing at commands that don't apply on Railway; the template hides it and keeps running the dashboard for you.
+- Hermes' own Log out button signs you out of the template instead of showing an error page.
+- The Hermes pages also work on a local Docker run without a public domain (v1.0.3 stopped handing them their sign-in token there).
 
 ## release/v0.23.4/1 — November 28, 2026
 **Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**

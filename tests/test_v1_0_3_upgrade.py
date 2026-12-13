@@ -170,6 +170,61 @@ class ChatOnlyGatewayTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase
         self.assertIn('{**build_maintenance_env(), "PYTHONUNBUFFERED": "1"}', source)  # manual backup job
 
 
+class DashboardConnectionTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+    """v1.0.x no longer puts the session token into dashboard HTML."""
+
+    def setUp(self):
+        super().setUp()
+        self.server.guard = lambda _: None
+
+    def _request(self, method, path):
+        from starlette.requests import Request
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        return Request({"type": "http", "method": method, "path": path, "query_string": b"", "headers": []}, receive)
+
+    async def _proxied_html(self):
+        import httpx
+        html = b"<html><body><div id=root></div></body></html>"
+
+        class Client:
+            async def request(self, method, url, headers=None, content=None):
+                return httpx.Response(200, headers={"content-type": "text/html"}, content=html)
+        self.server.get_http_client = lambda: Client()
+        return (await self.server._proxy_to_dashboard(self._request("GET", "/"))).body.decode()
+
+    async def test_server_calls_use_the_token_the_template_provisions(self):
+        self.assertEqual(await self.server._get_hermes_session_token(), self.server._DASHBOARD_SESSION_TOKEN)
+        self.assertEqual(self.server.build_dashboard_env()["HERMES_DASHBOARD_SESSION_TOKEN"],
+                         self.server._DASHBOARD_SESSION_TOKEN)
+
+    async def test_ungated_page_gets_its_token_and_the_deprecation_banner_is_hidden(self):
+        body = await self._proxied_html()
+        self.assertIn(f'window.__HERMES_SESSION_TOKEN__="{self.server._DASHBOARD_SESSION_TOKEN}"', body)
+        self.assertIn('[data-testid="dashboard-deprecated-banner"]{display:none', body)
+        self.assertLess(body.index("__HERMES_SESSION_TOKEN__"), body.index("</body>"))
+
+    async def test_gated_page_never_carries_the_token(self):
+        with patch.dict("os.environ", {"RAILWAY_PUBLIC_DOMAIN": "bot.example.com"}):
+            body = await self._proxied_html()
+        self.assertNotIn("__HERMES_SESSION_TOKEN__", body)
+        self.assertIn("dashboard-deprecated-banner", body)
+
+    async def test_native_log_out_signs_out_of_the_template_without_reaching_hermes(self):
+        self.server._proxy_to_dashboard = AsyncMock(side_effect=AssertionError("must not forward"))
+        response = await self.server.route_proxy(self._request("POST", "/auth/logout"))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["location"], "/setup/login")
+        self.assertIn(f"{self.server.COOKIE_NAME}=", response.headers["set-cookie"])
+
+    async def test_catalog_plugin_installs_are_logged(self):
+        kind = self.server._in_container_install_kind
+        self.assertEqual(kind("POST", "/api/messaging/catalog/feishu/install"), "plugin-install")
+        self.assertEqual(kind("POST", "/api/dashboard/agent-plugins/install"), "plugin-install")
+        self.assertIsNone(kind("GET", "/api/messaging/catalog/feishu/install"))
+
+
 class IgnoredConfigTests(ConfigSafetyFixture, unittest.TestCase):
     def test_ignore_user_config_switch_never_reaches_hermes(self):
         self.assertIn("HERMES_IGNORE_USER_CONFIG", self.server.ENV_FILE_FORBIDDEN_KEYS)
