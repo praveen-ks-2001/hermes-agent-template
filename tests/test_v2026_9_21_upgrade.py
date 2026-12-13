@@ -523,8 +523,8 @@ class RouterProviderUiTests(unittest.TestCase):
 class ReleasePinTests(unittest.TestCase):
     def test_dockerfile_pins_target_release(self):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ARG HERMES_REF=v0.23.4", dockerfile)
-        self.assertIn("8fc0374447313e276f6b9a2764bfc750190c966a", dockerfile)
+        self.assertIn("ARG HERMES_REF=v1.0.3", dockerfile)
+        self.assertIn("0d1146454c1f98757ec420f14ab480c29dc8367e", dockerfile)
 
     def test_both_stages_share_one_debian_base(self):
         # libsqlite from the build stage must match the runtime libc.
@@ -539,7 +539,11 @@ class ReleasePinTests(unittest.TestCase):
         self.assertIn('ensure("pnpm", explicit=True)', helper)
         self.assertIn("symlinks=False", helper)  # pnpm links typescript into a deleted store
         self.assertNotIn("from hermes_state_repair", helper)
-        self.assertIn('"fal", "documents"', helper)
+        self.assertIn('"fal", "documents", "matrix", "matrix-e2ee"', helper)
+        # v1.0.x moved these; importing the generated shims would hide the next move.
+        self.assertIn('("terminal_backends.local", ("served_profile_child_env",))', helper)
+        self.assertIn('("hermes_cli.profile_env", ("load_env_file",))', helper)
+        self.assertNotIn("tools.environments.local", helper)
         self.assertNotIn("npm_config_install_links", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
 
     def test_dockerfile_pins_fixed_sqlite_runtime(self):

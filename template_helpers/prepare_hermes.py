@@ -72,6 +72,68 @@ def _dependency_notice(integration: dict, pending: bool) -> None:
     )
 
 
+def collect_unused_generations(project: Path) -> None:
+    """Delete dependency generations nothing selects any more, as Hermes' own image boot does.
+
+    Each plugin install, on-demand extra or image rebuild can leave a 1.5-2 GB
+    generation under $HERMES_HOME/installs/*/environments on the volume. Upstream
+    stage2-hook collects them right after refresh_dependencies with no grace
+    (v1.0.x: min_age_seconds=0) because a fresh container has no process still
+    running from one. Hermes' collector removes only lease-managed, unselected,
+    unleased generations under that folder; it never touches user data.
+    """
+    from hermes_cli.runtime_state import collect_generations
+    from pm.environments import install_state_dir
+    from pm.runtime import collect_runtime_generations
+
+    try:
+        removed = (collect_generations(project, min_age_seconds=0)
+                   + collect_runtime_generations(install_state_dir(project) / "pm-runtime"))
+    except Exception as exc:  # reclaiming space must never block the bot
+        print(f"Unused dependency environments were not removed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return
+    if removed:
+        emit("dependencies", f"Removed {len(removed)} unused dependency environment(s) from the volume.")
+
+
+def ensure_default_plugins() -> list[str]:
+    """Install Hermes' default catalog plugins before either child starts.
+
+    v1.0.x installs catalog plugins Nous marks as default (v1.0.3: google, which
+    now provides Gemini, plus the mobile-app connector, qqbot and weixin) into
+    every home. Otherwise only a detached child that each `hermes` start spawns
+    does it, so a fresh volume could save Google AI Studio in Setup before the
+    google plugin exists ("Unknown provider 'gemini'"). Same bounded, non-fatal
+    preflight as upstream's docker/stage2-hook.sh. Returns Setup warnings.
+    """
+    emit("plugins", "Installing Hermes' default plugins.")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-E", "-s", "-m", "hermes_cli.default_plugins", "ensure", "--json", "--timeout", "300"],
+            stdout=subprocess.PIPE, stderr=sys.stderr, text=True, encoding="utf-8", errors="replace",
+            timeout=360, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"Default plugins check failed to run: {exc}", file=sys.stderr)
+        return ["Hermes' default plugins could not be checked now; Hermes retries in the background."]
+    try:
+        payload = json.loads(result.stdout.strip().splitlines()[-1]) if result.stdout.strip() else {}
+    except ValueError:
+        payload = {}
+    payload = payload if isinstance(payload, dict) else {}
+    installed = [str(name) for name in payload.get("installed") or []]
+    owed = [str(name) for name in payload.get("owed") or []]
+    if result.returncode in (0, 4):  # 4 = skipped (lazy installs off, or nothing applies)
+        emit("plugins", f"Default plugins installed: {', '.join(installed)}." if installed
+             else "Default plugins are up to date.")
+        return []
+    reason = "it timed out" if result.returncode == 3 else "network or GitHub may be unavailable"
+    message = (f"Some default Hermes plugins are not installed yet ({', '.join(owed) or 'unknown'}; {reason}). "
+               "Hermes retries in the background; Google AI Studio (Gemini) needs the google plugin.")
+    emit("plugins", message, warning=True)
+    return [message]
+
+
 def prepare_integrations(home: Path, *, dependencies_pending: bool = False) -> None:
     """Invoke native, policy-aware recovery in a fresh per-home process."""
     from hermes_cli import left_core_migration, memory_provider_migration
@@ -107,8 +169,12 @@ def prepare_integrations(home: Path, *, dependencies_pending: bool = False) -> N
                 integration["retry_command"] = shlex.join(["hermes", "-p", profile, "plugins", "install", feature.plugin])
             _dependency_notice(integration, dependencies_pending)
             emit("integrations", integration["message"], profile=profile, integration=integration)
-    name = memory_provider_migration.configured_provider(home)
-    if not name:
+    # v1.0.x removed configured_provider(). _plugin_choice() is the reader its
+    # own recovery uses: memory.provider as the agent sees it (managed overlay,
+    # ${VAR} expansion) plus plugins.disabled, which recovery also honours.
+    choice = memory_provider_migration._plugin_choice(home)
+    name = choice.selected
+    if not name or name in choice.disabled:
         return
     from agent.memory_provider import is_core_memory_provider
     if is_core_memory_provider(name):
@@ -200,6 +266,7 @@ def prepare(mode: str) -> None:
     # journaled config a third digest. A failed recovery stops preparation.
     with runtime_lock(project, timeout=None):
         recover_publication(project)
+    collect_unused_generations(project)
     emit("dependencies", f"Dependency preparation: {result}.", warning=dependencies_pending)
     if dependencies_pending:
         message = (
@@ -244,6 +311,10 @@ def prepare(mode: str) -> None:
         message = f"Bundled skills could not be updated now ({exc}); Hermes retries when it starts."
         warnings.append(message)
         emit("skills", message, warning=True)
+
+    # After migration, before the integration check, so a just-installed google
+    # plugin already reports as present (upstream: migrate, refresh, then this).
+    warnings.extend(ensure_default_plugins())
 
     for target in homes:
         emit("integrations", "Checking selected integrations.", profile=target.name if target != home else "default")

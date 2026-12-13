@@ -128,7 +128,8 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
         with patch.object(self.server, "is_config_complete", return_value=True):
             response = await self.server.api_dependencies_apply(object())
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(events, ["dashboard-stop", "gateway-stop", "dashboard-start", "gateway-start"])
+        # v1.0.x: the gateway starts first so the dashboard's Chat relay attaches to it (_start_children).
+        self.assertEqual(events, ["dashboard-stop", "gateway-stop", "gateway-start", "dashboard-start"])
         self.server.gw.start.assert_awaited_once_with(write_config=False)
         self.assertEqual({path: path.read_bytes() for path in before}, before)
 

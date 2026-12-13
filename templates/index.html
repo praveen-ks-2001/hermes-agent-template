@@ -1689,6 +1689,7 @@
           <button class="btn"         @click="restartGateway()">↺ Restart</button>
           <button class="btn"         @click="applyDependencies()">Apply dependencies</button>
         </div>
+        <p class="hint" x-show="gw.chat_only" x-cloak>Chat-only helper running (bots off): Hermes started it so dashboard Chat keeps working while the gateway is stopped. Messaging bots and scheduled jobs stay off until you press Start.</p>
         <p class="hint">Apply dependencies restarts the Hermes dashboard and a running gateway after a plugin asks for a restart. A stopped gateway stays stopped; paused bots stay paused. Open chats briefly reconnect.</p>
 
         <div class="card" x-show="status.preparation?.integrations?.length" x-cloak>
@@ -1814,6 +1815,12 @@
       </div>
       <div class="panel-body">
 
+        <div style="background:rgba(98,114,255,0.06);border:1px solid rgba(98,114,255,0.2);border-radius:8px;padding:12px 15px;margin-bottom:20px;font-size:13px;color:var(--text-dim);line-height:1.6;">
+          <strong style="color:var(--text);">Before upgrading to a newer Hermes release, download a backup</strong> and keep it somewhere safe.
+          The template also saves an automatic backup on this volume before every Hermes upgrade.
+          If an upgrade causes problems, point your service back at your previous release branch, redeploy, and restore the backup there.
+        </div>
+
         <div class="section-label">Create Backup</div>
         <div class="card" style="padding:16px;">
           <p style="font-size:13px;color:var(--text-dim);line-height:1.6;margin:0 0 12px;">
@@ -1935,8 +1942,9 @@
                     <strong style="color:var(--text);">To go back to the previous Hermes release:</strong>
                     <ol style="margin:4px 0 0 18px;padding:0;">
                       <li>Download this backup.</li>
-                      <li>Point your Railway service at the previous release branch
-                          (for example <code>release/v0.22.2/2</code>) and redeploy. It will refuse to start on the upgraded data — that is expected.</li>
+                      <li>Point your Railway service at the previous release branch you used
+                          (for example <code>release/v0.23.4/1</code>) and redeploy. Depending on the release, it either refuses to start on the upgraded data
+                          or starts with a warning about settings from a newer Hermes — either way, restore this backup next.</li>
                       <li>Open Setup → Backup &amp; Restore there, choose this file and click <em>Upload &amp; Restore</em>.
                           (The older Setup also lists this backup under Safety Snapshots, dated the day of the upgrade.)</li>
                     </ol>
@@ -2090,6 +2098,42 @@
             template-only fixes and improvements on top of it — the Hermes version never changes within a series.
             <strong style="color:var(--text);">Pick the highest number</strong> for the Hermes version you want; each branch stays put once published.
           </div>
+        </div>
+
+        <div class="changelog-entry major">
+          <div class="changelog-date">December 13, 2026</div>
+          <div class="changelog-meta">
+            <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v1.0.3/1</code></span>
+            <span class="meta-box version"><span class="meta-label">Hermes compatible version</span><code>v1.0.3</code></span>
+          </div>
+          <div class="changelog-group">Hermes update</div>
+          <ul class="changelog-list">
+            <li>Hermes Agent v0.23.4 → v1.0.3.</li>
+            <li>The Feishu/Lark, WeChat (Weixin), QQ Bot, DingTalk, WeCom and Yuanbao chat platforms and the ByteRover and RetainDB memory services moved out of Hermes into plugins. Existing setups move over automatically; a bot using one of these platforms downloads its plugin from GitHub when it starts.</li>
+            <li>Gemini (Google AI Studio) now comes from Hermes’ Google plugin, which Hermes installs automatically.</li>
+            <li>Some slash commands were merged: <code>/reload mcp</code> and <code>/reload skills</code> replace <code>/reload-mcp</code> and <code>/reload-skills</code>, <code>/verbose</code> is the one detail command, <code>/resume</code> the one way back to an old chat, and <code>/loop</code> replaces <code>/heartbeat</code>. Old names reply with the new spelling.</li>
+            <li>Sub-agents no longer stop after a fixed number of steps, and chat summaries are prepared in the background ahead of time; both can mean more model usage.</li>
+            <li>Webhooks signed only with the old <code>X-Webhook-Signature</code> header are rejected; generic senders must use <code>X-Webhook-Signature-V2</code> with <code>X-Webhook-Timestamp</code> (GitHub and Linear signatures keep working).</li>
+            <li>The first voice note a bot receives without a speech-to-text provider downloads a free local speech engine onto the volume, so that first reply takes longer.</li>
+          </ul>
+          <div class="changelog-group">Changes to support upstream updates</div>
+          <ul class="changelog-list">
+            <li>Matrix, including encrypted rooms, works without installing packages on first use.</li>
+            <li>Hermes’ default plugins, including the Google plugin that now provides Gemini, are installed while Hermes starts, so Google AI Studio works on a brand-new install. The first start after upgrading takes a little longer while they download.</li>
+            <li>Old copies of plugin dependencies that Hermes no longer uses are deleted at startup, so the volume no longer slowly fills up after upgrades. Your own files are never touched.</li>
+            <li>Chat in the dashboard now runs through the same Hermes program as your bots. While the gateway is stopped in Setup, Hermes starts a chat-only helper so Chat keeps working; messaging bots and scheduled jobs stay off, and Status says so.</li>
+            <li>When Hermes stops the gateway because of a setting it cannot run with, the Logs message names Hermes v1.0.3’s new reasons.</li>
+            <li>Hermes v1.0.3 marks its dashboard as deprecated with a banner pointing at commands that don’t apply on Railway; the template hides it and keeps running the dashboard for you.</li>
+            <li>Hermes’ own Log out button signs you out of the template instead of showing an error page.</li>
+            <li>The Hermes pages also work on a local Docker run without a public domain (v1.0.3 stopped handing them their sign-in token there).</li>
+            <li>Restoring a backup that includes an add-on memory service’s files (such as Honcho) onto a new volume finishes on its own: Hermes v1.0.3 needs a second pass for those files, which the template now runs.</li>
+            <li>Revoking a Discord user warns when your Discord allowlist may still let them in; Hermes v1.0.3 also accepts entries written as <code>&lt;@id&gt;</code>, <code>user:id</code> or a username.</li>
+          </ul>
+          <div class="changelog-group">Improvements</div>
+          <ul class="changelog-list">
+            <li>Backup advice now appears at the top of the deploy logs on every start and on the Backup &amp; Restore page: download a backup before upgrading, and to go back, redeploy the previous release and restore it there.</li>
+            <li>Going back to the previous release no longer deletes the automatic pre-upgrade backup from the volume; the older Setup lists it under Safety Snapshots. The 10 most recent automatic backups are kept.</li>
+          </ul>
         </div>
 
         <div class="changelog-entry major">

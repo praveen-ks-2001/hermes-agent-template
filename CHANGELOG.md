@@ -11,6 +11,34 @@ release.
 
 ---
 
+## release/v1.0.3/1 — December 13, 2026
+**Hermes v1.0.3 · major (Hermes upgrade, from v0.23.4)**
+
+### Hermes update
+- Hermes Agent v0.23.4 → v1.0.3.
+- The Feishu/Lark, WeChat (Weixin), QQ Bot, DingTalk, WeCom and Yuanbao chat platforms and the ByteRover and RetainDB memory services moved out of Hermes into plugins. Existing setups move over automatically; a bot using one of these platforms downloads its plugin from GitHub when it starts.
+- Gemini (Google AI Studio) now comes from Hermes' Google plugin, which Hermes installs automatically.
+- Some slash commands were merged: `/reload mcp` and `/reload skills` replace `/reload-mcp` and `/reload-skills`, `/verbose` is the one detail command, `/resume` the one way back to an old chat, and `/loop` replaces `/heartbeat`. Old names reply with the new spelling.
+- Sub-agents no longer stop after a fixed number of steps, and chat summaries are prepared in the background ahead of time; both can mean more model usage.
+- Webhooks signed only with the old `X-Webhook-Signature` header are rejected; generic senders must use `X-Webhook-Signature-V2` with `X-Webhook-Timestamp` (GitHub and Linear signatures keep working).
+- The first voice note a bot receives without a speech-to-text provider downloads a free local speech engine onto the volume, so that first reply takes longer.
+
+### Changes to support upstream updates
+- Matrix, including encrypted rooms, works without installing packages on first use.
+- Hermes' default plugins, including the Google plugin that now provides Gemini, are installed while Hermes starts, so Google AI Studio works on a brand-new install. The first start after upgrading takes a little longer while they download.
+- Old copies of plugin dependencies that Hermes no longer uses are deleted at startup, so the volume no longer slowly fills up after upgrades. Your own files are never touched.
+- Chat in the dashboard now runs through the same Hermes program as your bots. While the gateway is stopped in Setup, Hermes starts a chat-only helper so Chat keeps working; messaging bots and scheduled jobs stay off, and Status says so.
+- When Hermes stops the gateway because of a setting it cannot run with, the Logs message names Hermes v1.0.3's new reasons.
+- Hermes v1.0.3 marks its dashboard as deprecated with a banner pointing at commands that don't apply on Railway; the template hides it and keeps running the dashboard for you.
+- Hermes' own Log out button signs you out of the template instead of showing an error page.
+- The Hermes pages also work on a local Docker run without a public domain (v1.0.3 stopped handing them their sign-in token there).
+- Restoring a backup that includes an add-on memory service's files (such as Honcho) onto a new volume finishes on its own: Hermes v1.0.3 needs a second pass for those files, which the template now runs.
+- Revoking a Discord user warns when your Discord allowlist may still let them in; Hermes v1.0.3 also accepts entries written as `<@id>`, `user:id` or a username.
+
+### Improvements
+- Backup advice now appears at the top of the deploy logs on every start and on the Backup & Restore page: download a backup before upgrading, and to go back, redeploy the previous release and restore it there.
+- Going back to the previous release no longer deletes the automatic pre-upgrade backup from the volume; the older Setup lists it under Safety Snapshots. The 10 most recent automatic backups are kept.
+
 ## release/v0.23.4/1 — November 28, 2026
 **Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**
 

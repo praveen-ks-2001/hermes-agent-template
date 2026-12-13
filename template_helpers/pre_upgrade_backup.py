@@ -35,7 +35,7 @@ import time
 import zipfile
 from pathlib import Path
 
-# --- hermes' backup walk policy (v0.23.4 ⊇ v0.22.2) ---
+# --- hermes' backup walk policy (v1.0.3 ⊇ v0.23.4 ⊇ v0.22.2) ---
 EXCLUDED_DIRS = frozenset({
     "hermes-agent", "__pycache__", ".git", "node_modules", "backups", "state-snapshots", "checkpoints",
     "browser-profiles", "browser-profile", ".venv", "venv", "site-packages",
@@ -52,14 +52,30 @@ PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")
 SIDECAR_SUFFIXES = (".db-wal", ".db-shm", ".db-journal")
 EXCLUDED_SUFFIXES = (".pyc", ".pyo", *SIDECAR_SUFFIXES)
 EXCLUDED_NAMES = frozenset({".backup.lock", "gateway.pid", "cron.pid"})
-EXCLUDED_PREFIXES = ("state.db.pre-update-emergency-", "state.db.retired-wal-")
+# v1.0.x: state.db.replaced- is what its update guard overwrote.
+EXCLUDED_PREFIXES = ("state.db.pre-update-emergency-", "state.db.replaced-", "state.db.retired-wal-")
+# v1.0.x (hermes_cli/home_data_layout.py): host-managed trees at the Hermes root only, and a
+# profile's `hermes proxy` caller token, a credential Hermes regenerates and never archives.
+HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
+PROXY_TOKEN_FILE = "proxy_token"
 STAGING_DIR_RE = re.compile(r"\.hermes-backup-stage-[0-9a-f]{32}\Z")
 
 # --- template bookkeeping (all inside backups/, which no backup includes) ---
 RECORD_NAME = "pre-upgrade.json"
 MARKER_NAME = "last-hermes-ref"
-ARCHIVE_GLOB = "pre-upgrade-*.zip"
-ARCHIVE_RE = re.compile(r"pre-upgrade-\d{8}T\d{6}Z-to-[A-Za-z0-9._-]+\.zip\Z")
+# Archives are named upgrade-backup-* since v1.0.3. Going BACK runs the older
+# release's own copy of this step, and v0.23.4's removes every other
+# "pre-upgrade-*.zip" (and its alias) to keep one: under the old name, rolling
+# back deleted the very backup the rollback needs. Its glob cannot see this name.
+# Both names are still read, so an older release's archive stays managed here.
+ARCHIVE_PREFIX = "upgrade-backup"
+ARCHIVE_GLOBS = ("upgrade-backup-*.zip", "pre-upgrade-*.zip")
+ARCHIVE_RE = re.compile(r"(?:upgrade-backup|pre-upgrade)-\d{8}T\d{6}Z-to-[A-Za-z0-9._-]+\.zip\Z")
+# The newest ten are kept (maintainer's choice; each is a full copy, and
+# create_backup() checks free space first). At least two must stay: after a
+# rollback the older release's archive of the newer data is newest, and the one
+# that rollback restores is next.
+ARCHIVES_KEPT = 10
 # Same shape as the Setup safety snapshots, so the OLD release's Setup lists it for download.
 ALIAS_RE = re.compile(r"pre-restore-\d+-[0-9a-f]+\.zip\Z")
 FREE_SPACE_MARGIN = 64 * 1024 * 1024
@@ -74,10 +90,22 @@ def _profile_relative(parts: tuple[str, ...]) -> tuple[str, ...]:
     return parts[2:] if len(parts) >= 3 and parts[0] == "profiles" else parts
 
 
+def is_proxy_token(parts: tuple[str, ...]) -> bool:
+    """hermes' is_proxy_token_path: the token or its staging file at a profile-home root (case-folded)."""
+    folded = tuple(part.casefold() for part in parts)
+    name = folded[2] if len(folded) >= 3 and folded[0] == "profiles" else (folded[0] if folded else "")
+    return name == PROXY_TOKEN_FILE or (name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))
+
+
 def in_excluded_root(parts: tuple[str, ...]) -> bool:
     """hermes' _in_excluded_root_dir: trees skipped only at a profile-home root."""
     entry = parts[2] if len(parts) >= 3 and parts[0] == "profiles" else (parts[0] if parts else None)
     if entry in EXCLUDED_ROOT_DIRS or entry in EXCLUDED_BACKUP_ROOT_ENTRIES:
+        return True
+    if is_proxy_token(parts) or (parts and parts[0] in HOST_MANAGED_ROOT_DIRS):
+        return True
+    # v1.0.x is_profile_staging: an unpublished profiles/.<name>.staging-* tree.
+    if len(parts) >= 2 and parts[0] == "profiles" and parts[1].startswith(".") and ".staging-" in parts[1]:
         return True
     rest = _profile_relative(parts)
     return (rest in BRIDGE_LOG_PARTS or rest[:2] == PROVIDER_PLUGIN_SNAPSHOT_PARTS
@@ -264,10 +292,12 @@ def _same_inode(a: Path, b: Path) -> bool:
 
 
 def _remove_older_archives(backups: Path, keep: Path) -> None:
-    """Keep only the newest automatic backup (and its alias): each one is a full copy."""
-    for old in backups.glob(ARCHIVE_GLOB):
-        if old == keep or not ARCHIVE_RE.match(old.name):
-            continue
+    """Keep the ARCHIVES_KEPT newest automatic backups (and aliases): each one is a full copy."""
+    archives = {p for pattern in ARCHIVE_GLOBS for p in backups.glob(pattern) if ARCHIVE_RE.match(p.name)}
+    archives.discard(keep)
+    # mtime is the backup's start (create_backup sets it), so newest first.
+    older = sorted(archives, key=lambda p: p.stat().st_mtime, reverse=True)[ARCHIVES_KEPT - 1:]
+    for old in older:
         for alias in backups.glob("pre-restore-*.zip"):
             if ALIAS_RE.match(alias.name) and _same_inode(alias, old):
                 alias.unlink(missing_ok=True)
@@ -330,7 +360,7 @@ def create_backup(home: Path, target: str, previous: str | None) -> dict:
         problem = verify_archive(partial, archived)
         if problem:
             raise RuntimeError(problem)
-        final = backups / f"pre-upgrade-{stamp}-to-{safe_target}.zip"
+        final = backups / f"{ARCHIVE_PREFIX}-{stamp}-to-{safe_target}.zip"
         os.replace(partial, final)
         alias = backups / f"pre-restore-{int(started)}-{secrets.token_hex(4)}.zip"
         try:

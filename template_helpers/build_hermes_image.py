@@ -18,18 +18,26 @@ WRAPPER = PAYLOAD / "wrapper-venv"
 # v0.23.4's official image bakes fal and documents too. Without fal the first
 # FAL image request builds a PM generation on /data (~90 s); without documents
 # the bundled microsoft-office skill installs python-docx/pptx/openpyxl on first
-# use, because it checks the main interpreter before installing.
+# use, because it checks the main interpreter before installing. v1.0.x split
+# Matrix into `matrix` (mautrix) and a new `matrix-e2ee` (python-olm, built from
+# vendored libolm with the cmake/g++ installed above). Hermes' official image
+# bakes both; without them enabling Matrix in Setup builds a PM generation on /data.
 EXTRAS = ("all", "messaging", "tts-premium", "bedrock", "anthropic", "edge-tts", "vision",
-          "fal", "documents")
+          "fal", "documents", "matrix", "matrix-e2ee")
 
 TEMPLATE_IMPORTS = (
     ("agent.memory_provider", ("is_core_memory_provider",)),
-    ("agent.secret_scope", ("load_env_file",)),
     ("gateway.config", ("PlatformConfig",)),
     ("gateway.config_loader", ("merge_platform_sections",)),
     ("gateway.pairing", ("_dir_lock_holder", "_matching_ids", "_user_ids_match")),
+    ("gateway.run_sessions_only", ("running_gateway_is_sessions_only",)),
     ("gateway.status", ("get_running_pid", "get_running_pid_identity_strict")),
     ("hermes_cli", ("left_core_migration", "memory_provider_migration")),
+    # List the functions prepare_hermes CALLS, not only their module: v1.0.x
+    # removed memory_provider_migration.configured_provider while this check
+    # still passed on the module name alone.
+    ("hermes_cli.memory_provider_migration", ("_plugin_choice", "provider_present", "recover_at_startup")),
+    ("hermes_cli.default_plugins", ("ensure_defaults",)),
     ("hermes_cli.left_core_migration", ("LEFT_CORE", "defer_startup_notice", "feature_in_use", "plugin_present",
                                         "recover_at_startup")),
     ("hermes_cli.auth", ("_auth_store_lock", "_file_lock", "clear_provider_auth", "resolve_provider")),
@@ -37,15 +45,21 @@ TEMPLATE_IMPORTS = (
     ("hermes_cli.backup", ("_EXCLUDED_DIRS", "_in_excluded_root_dir", "_should_exclude", "run_backup")),
     ("hermes_cli.backup_staging", ("is_backup_staging",)),
     ("hermes_cli.config", ("atomic_config_replace",)),
+    # v1.0.x: load_env_file's home (agent.secret_scope only re-exports it for old updaters).
+    ("hermes_cli.profile_env", ("load_env_file",)),
     ("hermes_cli.profiles_run_elsewhere", ("run_elsewhere_for_home",)),
-    ("hermes_cli.runtime_state", ("recover_publication", "runtime_lock")),
+    ("hermes_cli.runtime_state", ("collect_generations", "recover_publication", "runtime_lock")),
     ("hermes_constants", ("is_launch_only_env_key", "profile_name_for_home")),
     ("plugins.memory", ("find_provider_dir",)),
     ("pm.client", ("sync_venv",)),
+    ("pm.environments", ("install_state_dir",)),
     ("pm.install", ("venv_is_current",)),
     ("pm.paths", ("repo_root",)),
     ("pm.recovery", ("refresh_dependencies",)),
-    ("tools.environments.local", ("served_profile_child_env",)),
+    ("pm.runtime", ("collect_runtime_generations",)),
+    # v1.0.x moved tools/environments/ to terminal_backends/; the old path is a
+    # generated shim kept only while supported old updaters still reach it.
+    ("terminal_backends.local", ("served_profile_child_env",)),
     ("tools.skills_sync", ("sync_skills",)),
 )
 
@@ -251,7 +265,8 @@ print(json.dumps({{'python': sys.executable, 'sqlite': sqlite3.sqlite_version,
                  "HERMES_DISABLE_LAZY_INSTALLS": "1"}
     # The PM Python's embedded SQLite per verified release; an override ref only
     # gets the >= 3.51.3 floor check.
-    expected_sqlite = {"v0.22.2": "3.53.1", "v0.23.4": "3.53.1"}.get(os.environ.get("HERMES_REF", ""), "")
+    expected_sqlite = {"v0.22.2": "3.53.1", "v0.23.4": "3.53.1", "v1.0.3": "3.53.1"}.get(
+        os.environ.get("HERMES_REF", ""), "")
     for executable in (installed_package("python").binary, ENVIRONMENT / "bin/python", WRAPPER / "bin/python"):
         run(executable, "-I", "-c", sqlite_check + native_check, expected_sqlite, env=check_env)
     # Keep the fixed shared library for distro Python and other dynamic clients.
