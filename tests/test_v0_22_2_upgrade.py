@@ -294,7 +294,8 @@ class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         name = "unknown; echo SYNTHETIC_SHELL_TEXT"
         with patch("hermes_cli.left_core_migration.recover_at_startup"), \
                 patch("hermes_cli.left_core_migration.LEFT_CORE", ()), \
-                patch("hermes_cli.memory_provider_migration.configured_provider", return_value=name), \
+                patch("hermes_cli.memory_provider_migration._plugin_choice",
+                      return_value=SimpleNamespace(selected=name, disabled=frozenset())), \
                 patch("hermes_cli.memory_provider_migration.provider_present", return_value=False), \
                 patch("hermes_cli.memory_provider_migration.recover_at_startup"), \
                 patch.object(prepare_hermes, "emit", side_effect=lambda phase, message, **fields: events.append(fields)):

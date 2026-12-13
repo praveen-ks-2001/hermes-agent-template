@@ -2111,6 +2111,8 @@
           <div class="changelog-group">Changes to support upstream updates</div>
           <ul class="changelog-list">
             <li>Matrix, including encrypted rooms, works without installing packages on first use.</li>
+            <li>Hermes’ default plugins, including the Google plugin that now provides Gemini, are installed while Hermes starts, so Google AI Studio works on a brand-new install. The first start after upgrading takes a little longer while they download.</li>
+            <li>Old copies of plugin dependencies that Hermes no longer uses are deleted at startup, so the volume no longer slowly fills up after upgrades. Your own files are never touched.</li>
           </ul>
         </div>
 

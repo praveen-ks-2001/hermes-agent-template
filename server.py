@@ -791,9 +791,9 @@ def write_config_yaml(data: dict[str, str], *, reset_model: bool = False, preser
     merged_terminal["cwd"] = "/tmp"
     merged["terminal"] = merged_terminal
 
-    merged_agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
-    merged_agent.setdefault("max_iterations", 50)
-    merged["agent"] = merged_agent
+    # No turn cap of our own: Hermes reads agent.max_turns (unset = unlimited,
+    # v1.0.x's default for sub-agents too); the agent.max_iterations: 50 this
+    # template used to seed was never read. Existing copies are left as they are.
     _apply_browser_policy(merged, data)
 
     # NOTE: we used to pin `session_reset.mode = "both"` here so conversation
@@ -1295,9 +1295,6 @@ def _apply_xai_oauth_config(model: str, *, on_config_saved=None) -> None:
     merged_terminal.setdefault("cwd", "/tmp")
     merged["terminal"] = merged_terminal
 
-    merged_agent = dict(merged.get("agent") if isinstance(merged.get("agent"), dict) else {})
-    merged_agent.setdefault("max_iterations", 50)
-    merged["agent"] = merged_agent
     _apply_browser_policy(merged, read_env(ENV_FILE))
     merged["data_dir"] = HERMES_HOME
 

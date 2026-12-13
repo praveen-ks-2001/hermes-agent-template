@@ -32,6 +32,11 @@ TEMPLATE_IMPORTS = (
     ("gateway.pairing", ("_dir_lock_holder", "_matching_ids", "_user_ids_match")),
     ("gateway.status", ("get_running_pid", "get_running_pid_identity_strict")),
     ("hermes_cli", ("left_core_migration", "memory_provider_migration")),
+    # List the functions prepare_hermes CALLS, not only their module: v1.0.x
+    # removed memory_provider_migration.configured_provider while this check
+    # still passed on the module name alone.
+    ("hermes_cli.memory_provider_migration", ("_plugin_choice", "provider_present", "recover_at_startup")),
+    ("hermes_cli.default_plugins", ("ensure_defaults",)),
     ("hermes_cli.left_core_migration", ("LEFT_CORE", "defer_startup_notice", "feature_in_use", "plugin_present",
                                         "recover_at_startup")),
     ("hermes_cli.auth", ("_auth_store_lock", "_file_lock", "clear_provider_auth", "resolve_provider")),
@@ -42,13 +47,15 @@ TEMPLATE_IMPORTS = (
     # v1.0.x: load_env_file's home (agent.secret_scope only re-exports it for old updaters).
     ("hermes_cli.profile_env", ("load_env_file",)),
     ("hermes_cli.profiles_run_elsewhere", ("run_elsewhere_for_home",)),
-    ("hermes_cli.runtime_state", ("recover_publication", "runtime_lock")),
+    ("hermes_cli.runtime_state", ("collect_generations", "recover_publication", "runtime_lock")),
     ("hermes_constants", ("is_launch_only_env_key", "profile_name_for_home")),
     ("plugins.memory", ("find_provider_dir",)),
     ("pm.client", ("sync_venv",)),
+    ("pm.environments", ("install_state_dir",)),
     ("pm.install", ("venv_is_current",)),
     ("pm.paths", ("repo_root",)),
     ("pm.recovery", ("refresh_dependencies",)),
+    ("pm.runtime", ("collect_runtime_generations",)),
     # v1.0.x moved tools/environments/ to terminal_backends/; the old path is a
     # generated shim kept only while supported old updaters still reach it.
     ("terminal_backends.local", ("served_profile_child_env",)),

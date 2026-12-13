@@ -25,6 +25,8 @@ release.
 
 ### Changes to support upstream updates
 - Matrix, including encrypted rooms, works without installing packages on first use.
+- Hermes' default plugins, including the Google plugin that now provides Gemini, are installed while Hermes starts, so Google AI Studio works on a brand-new install. The first start after upgrading takes a little longer while they download.
+- Old copies of plugin dependencies that Hermes no longer uses are deleted at startup, so the volume no longer slowly fills up after upgrades. Your own files are never touched.
 
 ## release/v0.23.4/1 — November 28, 2026
 **Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**
