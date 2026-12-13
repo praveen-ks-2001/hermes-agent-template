@@ -1055,7 +1055,8 @@ def build_hermes_env() -> dict[str, str]:
     env.setdefault("HERMES_RESTART_AFTER_TURN_TIMEOUT", "0")
     # v2026.8.31 moved the terminal/code-exec scratch root from /tmp to
     # $HERMES_HOME/cache/terminal whenever TERMINAL_TEMP_DIR and TMPDIR are both
-    # unset (tools/environments/local.py). Upstream's motive was a tmpfs /tmp
+    # unset (terminal_backends/local.py since v1.0.x; v1.0.x also writes each
+    # terminal command's full text to a file there). Upstream's motive was a tmpfs /tmp
     # filling up; on Railway /tmp is ordinary container disk and $HERMES_HOME is
     # the PERSISTENT VOLUME, so the new default parks sandbox dirs and
     # background-job logs on /data, ships them inside every `hermes backup`

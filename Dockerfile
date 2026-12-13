@@ -45,7 +45,7 @@ RUN apt-get -o Acquire::Retries=3 update && \
 
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308
 
-ARG HERMES_REF=v0.23.4
+ARG HERMES_REF=v1.0.3
 ENV HERMES_REF=${HERMES_REF} \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -77,9 +77,9 @@ RUN ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so.0 && \
 # /opt/hermes-agent remains available as a compatibility link after assembly.
 RUN git clone --depth 1 --branch "${HERMES_REF}" \
         https://github.com/NousResearch/hermes-agent.git /opt/hermes/repo && \
-    if [ "${HERMES_REF}" = v0.23.4 ]; then \
+    if [ "${HERMES_REF}" = v1.0.3 ]; then \
         test "$(git -C /opt/hermes/repo rev-parse HEAD)" = \
-            8fc0374447313e276f6b9a2764bfc750190c966a; \
+            0d1146454c1f98757ec420f14ab480c29dc8367e; \
     fi
 WORKDIR /opt/hermes/repo
 COPY template_helpers/build_hermes_image.py /app/template_helpers/build_hermes_image.py

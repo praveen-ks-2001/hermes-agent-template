@@ -11,6 +11,21 @@ release.
 
 ---
 
+## release/v1.0.3/1 — December 13, 2026
+**Hermes v1.0.3 · major (Hermes upgrade, from v0.23.4)**
+
+### Hermes update
+- Hermes Agent v0.23.4 → v1.0.3.
+- The Feishu/Lark, WeChat (Weixin), QQ Bot, DingTalk, WeCom and Yuanbao chat platforms and the ByteRover and RetainDB memory services moved out of Hermes into plugins. Existing setups move over automatically; a bot using one of these platforms downloads its plugin from GitHub when it starts.
+- Gemini (Google AI Studio) now comes from Hermes' Google plugin, which Hermes installs automatically.
+- Some slash commands were merged: `/reload mcp` and `/reload skills` replace `/reload-mcp` and `/reload-skills`, `/verbose` is the one detail command, `/resume` the one way back to an old chat, and `/loop` replaces `/heartbeat`. Old names reply with the new spelling.
+- Sub-agents no longer stop after a fixed number of steps, and chat summaries are prepared in the background ahead of time; both can mean more model usage.
+- Webhooks signed only with the old `X-Webhook-Signature` header are rejected; generic senders must use `X-Webhook-Signature-V2` with `X-Webhook-Timestamp` (GitHub and Linear signatures keep working).
+- The first voice note a bot receives without a speech-to-text provider downloads a free local speech engine onto the volume, so that first reply takes longer.
+
+### Changes to support upstream updates
+- Matrix, including encrypted rooms, works without installing packages on first use.
+
 ## release/v0.23.4/1 — November 28, 2026
 **Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**
 

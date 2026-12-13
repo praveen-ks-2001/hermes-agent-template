@@ -2093,6 +2093,28 @@
         </div>
 
         <div class="changelog-entry major">
+          <div class="changelog-date">December 13, 2026</div>
+          <div class="changelog-meta">
+            <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v1.0.3/1</code></span>
+            <span class="meta-box version"><span class="meta-label">Hermes compatible version</span><code>v1.0.3</code></span>
+          </div>
+          <div class="changelog-group">Hermes update</div>
+          <ul class="changelog-list">
+            <li>Hermes Agent v0.23.4 → v1.0.3.</li>
+            <li>The Feishu/Lark, WeChat (Weixin), QQ Bot, DingTalk, WeCom and Yuanbao chat platforms and the ByteRover and RetainDB memory services moved out of Hermes into plugins. Existing setups move over automatically; a bot using one of these platforms downloads its plugin from GitHub when it starts.</li>
+            <li>Gemini (Google AI Studio) now comes from Hermes’ Google plugin, which Hermes installs automatically.</li>
+            <li>Some slash commands were merged: <code>/reload mcp</code> and <code>/reload skills</code> replace <code>/reload-mcp</code> and <code>/reload-skills</code>, <code>/verbose</code> is the one detail command, <code>/resume</code> the one way back to an old chat, and <code>/loop</code> replaces <code>/heartbeat</code>. Old names reply with the new spelling.</li>
+            <li>Sub-agents no longer stop after a fixed number of steps, and chat summaries are prepared in the background ahead of time; both can mean more model usage.</li>
+            <li>Webhooks signed only with the old <code>X-Webhook-Signature</code> header are rejected; generic senders must use <code>X-Webhook-Signature-V2</code> with <code>X-Webhook-Timestamp</code> (GitHub and Linear signatures keep working).</li>
+            <li>The first voice note a bot receives without a speech-to-text provider downloads a free local speech engine onto the volume, so that first reply takes longer.</li>
+          </ul>
+          <div class="changelog-group">Changes to support upstream updates</div>
+          <ul class="changelog-list">
+            <li>Matrix, including encrypted rooms, works without installing packages on first use.</li>
+          </ul>
+        </div>
+
+        <div class="changelog-entry major">
           <div class="changelog-date">November 28, 2026</div>
           <div class="changelog-meta">
             <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v0.23.4/1</code></span>

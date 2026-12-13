@@ -111,7 +111,8 @@ def validate_profile_execution_environment(home: Path) -> None:
     env alone cannot establish image ownership. This parser only reads dotenv;
     it does not hydrate external secret sources or execute profile code.
     """
-    from agent.secret_scope import load_env_file
+    # v1.0.x moved the parser here; agent.secret_scope only re-exports it.
+    from hermes_cli.profile_env import load_env_file
 
     path = home / ".env"
     if not _file_exists_without_following_links(path):
@@ -133,7 +134,8 @@ def validate_profile_execution_environment(home: Path) -> None:
 def profile_environment(home: Path) -> dict[str, str]:
     """Use the target home's secrets, never a launch profile's inherited keys."""
     validate_profile_execution_environment(home)
-    from tools.environments.local import served_profile_child_env
+    # v1.0.x moved tools/environments/ to terminal_backends/ (the old path is a shim).
+    from terminal_backends.local import served_profile_child_env
 
     env = served_profile_child_env(
         base=os.environ, target_home=home, inherit_credentials=True,
