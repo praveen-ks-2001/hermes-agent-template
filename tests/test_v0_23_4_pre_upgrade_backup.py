@@ -62,6 +62,17 @@ def build_volume(home: Path) -> None:
         ".backup.lock": "",
         "state.db-wal": "wal",
         "state.db.pre-update-emergency-1.bak": "bak",
+        # v1.0.x exclusions (hermes_cli/backup.py + home_data_layout.py); without
+        # them here the parity check would pass without exercising the new rules.
+        "proxy_token": "proxy caller token",
+        ".proxy_token.123.tmp": "staged token",
+        "profiles/work/proxy_token": "profile token",
+        "portal-recovery/r.json": "{}",
+        "lost+found/x": "fsck",
+        "profiles/.work2.staging-abc/config.yaml": "unpublished profile",
+        "state.db.replaced-1": "what the update guard overwrote",
+        "skills/x/proxy_token": "same name deeper is user data",
+        "skills/x/portal-recovery/keep.txt": "user data",
     }
     for rel, text in files.items():
         path = home / rel
@@ -87,8 +98,12 @@ class SelectionParityTests(unittest.TestCase):
             theirs = {rel.as_posix() for _path, rel in _iter_backup_files(home, Path(tmp) / "out.zip")}
             self.assertEqual(ours, theirs)
             for kept in ("state.db", "config.yaml", ".env", "auth.json", "skills/research/x/models/weights.txt",
-                         "skills/a/hermes-agent/keep.txt", "cache/images/photo.png", "profiles/work/state.db"):
+                         "skills/a/hermes-agent/keep.txt", "cache/images/photo.png", "profiles/work/state.db",
+                         "skills/x/proxy_token", "skills/x/portal-recovery/keep.txt"):
                 self.assertIn(kept, ours)
+            for left_out in ("proxy_token", "profiles/work/proxy_token", "portal-recovery/r.json",
+                             "profiles/.work2.staging-abc/config.yaml", "state.db.replaced-1"):
+                self.assertNotIn(left_out, ours)
 
     def test_backup_staging_dirs_are_never_archived(self):
         # Hermes prunes its own staging dirs by a lease check; we skip the name

@@ -225,6 +225,88 @@ class DashboardConnectionTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTest
         self.assertIsNone(kind("GET", "/api/messaging/catalog/feishu/install"))
 
 
+class RestoreRerunTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+    """v1.0.x `hermes import` asks for a second run when a memory provider arrived with the archive."""
+
+    def setUp(self):
+        super().setUp()
+        self.server.guard = lambda _: None
+        self.server._verified_root_gateway_pid = Mock(return_value=None)
+        self.server.gw.stop = AsyncMock()
+        self.server.dash.stop = AsyncMock()
+        self.server.dash.start = AsyncMock()
+        self.server.gw.start = AsyncMock()
+        self.server._prepare_hermes = AsyncMock(return_value=False)
+        self.imports = []
+
+    async def _restore(self, *import_results):
+        import io
+        import zipfile
+        from starlette.datastructures import UploadFile
+        incoming = io.BytesIO()
+        with zipfile.ZipFile(incoming, "w") as zf:
+            zf.writestr("config.yaml", "_config_version: 54\n")
+        upload = UploadFile(filename="backup.zip", file=io.BytesIO(incoming.getvalue()))
+        results = list(import_results)
+
+        class Restore:
+            async def form(self):
+                return {"file": upload}
+
+        async def cli(*args, **kwargs):
+            if args[0] == "backup":
+                with zipfile.ZipFile(args[2], "w") as zf:
+                    zf.writestr("config.yaml", "_config_version: 58\n")
+                return 0, "ok"
+            if args[0] == "import":
+                self.imports.append(args)
+                return results.pop(0)
+            return 0, ""
+
+        self.server._run_hermes_cli = cli
+        response = await self.server.api_backup_restore(Restore())
+        if self.server._preparation_task is not None:
+            await self.server._preparation_task
+        return response
+
+    async def test_second_run_restores_memory_provider_files(self):
+        rerun = self.server.IMPORT_RERUN_LINE
+        response = await self._restore((1, f"Import incomplete: 2 file(s) ...\n{rerun}"), (0, "Done."))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(self.imports), 2)
+        self.assertNotIn("warning", json.loads(response.body))
+
+    async def test_only_external_files_left_out_does_not_keep_hermes_off(self):
+        rerun = self.server.IMPORT_RERUN_LINE
+        response = await self._restore((1, rerun), (1, rerun))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("memory provider", json.loads(response.body)["warning"])
+        self.assertFalse(self.server.preparation.get("requires_restore"))
+
+    async def test_other_failures_still_ask_for_the_safety_snapshot(self):
+        response = await self._restore((1, "Import incomplete: 3 file(s) were not restored. Fix the cause and re-run the import."))
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(len(self.imports), 1)
+        self.assertTrue(self.server.preparation["requires_restore"])
+
+
+class RevokeAndBannerTests(ConfigSafetyFixture, unittest.TestCase):
+    def test_discord_allowlist_spellings_make_a_revoke_advisory(self):
+        with patch.dict("os.environ", {"DISCORD_ALLOWED_USERS": "<@123>"}):
+            blockers, advisories = self.server._pairing_revoke_grants("discord", "123")
+        self.assertEqual(blockers, [])
+        self.assertIn("DISCORD_ALLOWED_USERS", advisories)
+        with patch.dict("os.environ", {"DISCORD_ALLOWED_USERS": "123"}):
+            blockers, _ = self.server._pairing_revoke_grants("discord", "123")
+        self.assertIn("DISCORD_ALLOWED_USERS", blockers)
+
+    def test_every_start_prints_backup_advice_in_the_deploy_logs(self):
+        script = (ROOT / "start.sh").read_text(encoding="utf-8")
+        self.assertLess(script.index("Before upgrading to a newer release, download a backup"),
+                        script.index("mkdir -p /data/.hermes/cron"))
+        self.assertIn("redeploy your previous release and restore the backup there", script)
+
+
 class IgnoredConfigTests(ConfigSafetyFixture, unittest.TestCase):
     def test_ignore_user_config_switch_never_reaches_hermes(self):
         self.assertIn("HERMES_IGNORE_USER_CONFIG", self.server.ENV_FILE_FORBIDDEN_KEYS)

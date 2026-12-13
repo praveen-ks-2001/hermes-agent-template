@@ -3752,6 +3752,14 @@ def _pairing_config_allowlist_ids(value: object) -> set[str]:
     return {"*"}
 
 
+# Platforms whose allowlist entries can name a user other than by the raw ID the
+# pairing store holds. v1.0.x Discord accepts pasted mentions (`<@123>`,
+# `<@!123>`), `user:123` and usernames resolved at connect
+# (plugins/platforms/discord/adapter_live_gates.py, gateway/authz_mixin.py), so a
+# revoke there can only warn that an allowlist entry may still admit the user.
+ALLOWLIST_ALIAS_PLATFORMS = frozenset({"buzz", "simplex", "discord"})
+
+
 def _pairing_revoke_grants(platform: str, user_id: str) -> tuple[list[str], list[str]]:
     """Return proven direct grants and separate context-dependent policies."""
     env = {**os.environ, **read_env(ENV_FILE)}
@@ -3766,8 +3774,9 @@ def _pairing_revoke_grants(platform: str, user_id: str) -> tuple[list[str], list
         allowed = _pairing_allowlist_ids(env.get(key, ""))
         if "*" in allowed or _pairing_matching_ids(platform, dict.fromkeys(allowed), user_id):
             blockers.append(key)
-        elif allowed and platform in {"buzz", "simplex"}:
-            # Upstream also matches Buzz npub/hex and SimpleX display names.
+        elif allowed and platform in ALLOWLIST_ALIAS_PLATFORMS:
+            # Upstream also matches Buzz npub/hex, SimpleX display names and
+            # (v1.0.x) Discord `<@id>`/`<@!id>`/`user:id` entries and usernames.
             # A raw ID alone cannot prove whether a different entry matches.
             advisories.append(key)
     # Group/chat/role rules may grant access in a different context, but a
@@ -3791,7 +3800,7 @@ def _pairing_revoke_grants(platform: str, user_id: str) -> tuple[list[str], list
             allowed = _pairing_config_allowlist_ids(extra.get(key))
             if "*" in allowed or _pairing_matching_ids(platform, dict.fromkeys(allowed), user_id):
                 blockers.append(f"config.yaml gateway.platforms.{platform}.extra.{key}")
-            elif allowed and platform in {"buzz", "simplex"}:
+            elif allowed and platform in ALLOWLIST_ALIAS_PLATFORMS:
                 advisories.append(f"config.yaml gateway.platforms.{platform}.extra.{key}")
         for key in ("group_allow_from", "group_allowed_chats", "groups", "allowed_roles"):
             if extra.get(key):
@@ -3896,7 +3905,7 @@ BACKUP_INCOMPLETE_RC = 1
 # miss, raises SystemExit(2) after printing "another Hermes backup is already
 # running". Our own asyncio `backup_lock` cannot prevent this — it only
 # serializes OUR two callers, while hermes' snapshot path is reachable
-# independently (e.g. `/snapshot` typed in the proxied Chat tab, or the native
+# independently (e.g. `/backup snapshot` — `/snapshot` before v1.0.x — typed in the proxied Chat tab, or the native
 # dashboard's own detached backup action). Distinguishing rc 2 matters most on
 # the restore path, where a generic failure is reported as "could not create a
 # complete pre-restore safety snapshot" — which reads as "your data is
@@ -4821,6 +4830,22 @@ async def api_backup_restore(request: Request) -> Response:
                     rc, output = await _run_hermes_cli("import", str(upload_path), "--force")
                 except (ImportError, OSError, RuntimeError, ValueError) as exc:
                     output = f"{output}\n{exc}"
+            if rc != 0 and IMPORT_RERUN_LINE in output:
+                # v1.0.x restores an archive's `_external/` files (data a memory
+                # provider such as Honcho keeps outside $HERMES_HOME) only under paths
+                # a provider INSTALLED when the import starts declares
+                # (hermes_cli/backup_restore.py). On a fresh volume that provider's
+                # plugin arrives with this very archive, so the first run restores
+                # everything else, exits 1 and asks for this second run.
+                print("[restore] Hermes asked to run the import again for memory-provider files; retrying once", flush=True)
+                rc, output = await _run_hermes_cli("import", str(upload_path), "--force")
+                if rc != 0 and IMPORT_RERUN_LINE in output:
+                    # Hermes prints this exact line only when nothing else failed:
+                    # every other file is restored, so do not keep Hermes off over it.
+                    rc = 0
+                    note = ("Restored, except some files a memory provider keeps outside Hermes' folder; "
+                            "check that provider in Setup after Hermes starts.")
+                    warning = f"{warning} {note}" if warning else note
             if rc != 0 and _import_changed_nothing(rc, output):
                 # Nothing was written, so the live home is exactly as it was:
                 # put the previous state back instead of latching
@@ -4876,6 +4901,11 @@ async def api_backup_restore(request: Request) -> Response:
             if preparation["phase"] == "safety_backup":
                 preparation.update(previous_preparation)
             upload_path.unlink(missing_ok=True)
+
+
+# hermes_cli/backup_restore.py RERUN_LINE (v1.0.x): the closing line of an import
+# that left memory-provider files out and found nothing else wrong.
+IMPORT_RERUN_LINE = "Run the same import again; it may restore them."
 
 
 def _import_changed_nothing(rc: int, output: str) -> bool:

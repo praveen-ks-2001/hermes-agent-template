@@ -35,7 +35,7 @@ import time
 import zipfile
 from pathlib import Path
 
-# --- hermes' backup walk policy (v0.23.4 ⊇ v0.22.2) ---
+# --- hermes' backup walk policy (v1.0.3 ⊇ v0.23.4 ⊇ v0.22.2) ---
 EXCLUDED_DIRS = frozenset({
     "hermes-agent", "__pycache__", ".git", "node_modules", "backups", "state-snapshots", "checkpoints",
     "browser-profiles", "browser-profile", ".venv", "venv", "site-packages",
@@ -52,7 +52,12 @@ PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")
 SIDECAR_SUFFIXES = (".db-wal", ".db-shm", ".db-journal")
 EXCLUDED_SUFFIXES = (".pyc", ".pyo", *SIDECAR_SUFFIXES)
 EXCLUDED_NAMES = frozenset({".backup.lock", "gateway.pid", "cron.pid"})
-EXCLUDED_PREFIXES = ("state.db.pre-update-emergency-", "state.db.retired-wal-")
+# v1.0.x: state.db.replaced- is what its update guard overwrote.
+EXCLUDED_PREFIXES = ("state.db.pre-update-emergency-", "state.db.replaced-", "state.db.retired-wal-")
+# v1.0.x (hermes_cli/home_data_layout.py): host-managed trees at the Hermes root only, and a
+# profile's `hermes proxy` caller token, a credential Hermes regenerates and never archives.
+HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
+PROXY_TOKEN_FILE = "proxy_token"
 STAGING_DIR_RE = re.compile(r"\.hermes-backup-stage-[0-9a-f]{32}\Z")
 
 # --- template bookkeeping (all inside backups/, which no backup includes) ---
@@ -74,10 +79,22 @@ def _profile_relative(parts: tuple[str, ...]) -> tuple[str, ...]:
     return parts[2:] if len(parts) >= 3 and parts[0] == "profiles" else parts
 
 
+def is_proxy_token(parts: tuple[str, ...]) -> bool:
+    """hermes' is_proxy_token_path: the token or its staging file at a profile-home root (case-folded)."""
+    folded = tuple(part.casefold() for part in parts)
+    name = folded[2] if len(folded) >= 3 and folded[0] == "profiles" else (folded[0] if folded else "")
+    return name == PROXY_TOKEN_FILE or (name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))
+
+
 def in_excluded_root(parts: tuple[str, ...]) -> bool:
     """hermes' _in_excluded_root_dir: trees skipped only at a profile-home root."""
     entry = parts[2] if len(parts) >= 3 and parts[0] == "profiles" else (parts[0] if parts else None)
     if entry in EXCLUDED_ROOT_DIRS or entry in EXCLUDED_BACKUP_ROOT_ENTRIES:
+        return True
+    if is_proxy_token(parts) or (parts and parts[0] in HOST_MANAGED_ROOT_DIRS):
+        return True
+    # v1.0.x is_profile_staging: an unpublished profiles/.<name>.staging-* tree.
+    if len(parts) >= 2 and parts[0] == "profiles" and parts[1].startswith(".") and ".staging-" in parts[1]:
         return True
     rest = _profile_relative(parts)
     return (rest in BRIDGE_LOG_PARTS or rest[:2] == PROVIDER_PLUGIN_SNAPSHOT_PARTS

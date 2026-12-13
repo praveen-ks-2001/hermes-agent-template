@@ -32,6 +32,11 @@ release.
 - Hermes v1.0.3 marks its dashboard as deprecated with a banner pointing at commands that don't apply on Railway; the template hides it and keeps running the dashboard for you.
 - Hermes' own Log out button signs you out of the template instead of showing an error page.
 - The Hermes pages also work on a local Docker run without a public domain (v1.0.3 stopped handing them their sign-in token there).
+- Restoring a backup that includes an add-on memory service's files (such as Honcho) onto a new volume finishes on its own: Hermes v1.0.3 needs a second pass for those files, which the template now runs.
+- Revoking a Discord user warns when your Discord allowlist may still let them in; Hermes v1.0.3 also accepts entries written as `<@id>`, `user:id` or a username.
+
+### Improvements
+- Backup advice now appears at the top of the deploy logs on every start and on the Backup & Restore page: download a backup before upgrading, and to go back, redeploy the previous release and restore it there.
 
 ## release/v0.23.4/1 — November 28, 2026
 **Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**

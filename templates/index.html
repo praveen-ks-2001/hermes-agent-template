@@ -1815,6 +1815,12 @@
       </div>
       <div class="panel-body">
 
+        <div style="background:rgba(98,114,255,0.06);border:1px solid rgba(98,114,255,0.2);border-radius:8px;padding:12px 15px;margin-bottom:20px;font-size:13px;color:var(--text-dim);line-height:1.6;">
+          <strong style="color:var(--text);">Before upgrading to a newer Hermes release, download a backup</strong> and keep it somewhere safe.
+          The template also saves an automatic backup on this volume before every Hermes upgrade.
+          If an upgrade causes problems, point your service back at your previous release branch, redeploy, and restore the backup there.
+        </div>
+
         <div class="section-label">Create Backup</div>
         <div class="card" style="padding:16px;">
           <p style="font-size:13px;color:var(--text-dim);line-height:1.6;margin:0 0 12px;">
@@ -1936,8 +1942,9 @@
                     <strong style="color:var(--text);">To go back to the previous Hermes release:</strong>
                     <ol style="margin:4px 0 0 18px;padding:0;">
                       <li>Download this backup.</li>
-                      <li>Point your Railway service at the previous release branch
-                          (for example <code>release/v0.22.2/2</code>) and redeploy. It will refuse to start on the upgraded data — that is expected.</li>
+                      <li>Point your Railway service at the previous release branch you used
+                          (for example <code>release/v0.23.4/1</code>) and redeploy. Depending on the release, it either refuses to start on the upgraded data
+                          or starts with a warning about settings from a newer Hermes — either way, restore this backup next.</li>
                       <li>Open Setup → Backup &amp; Restore there, choose this file and click <em>Upload &amp; Restore</em>.
                           (The older Setup also lists this backup under Safety Snapshots, dated the day of the upgrade.)</li>
                     </ol>
@@ -2119,6 +2126,12 @@
             <li>Hermes v1.0.3 marks its dashboard as deprecated with a banner pointing at commands that don’t apply on Railway; the template hides it and keeps running the dashboard for you.</li>
             <li>Hermes’ own Log out button signs you out of the template instead of showing an error page.</li>
             <li>The Hermes pages also work on a local Docker run without a public domain (v1.0.3 stopped handing them their sign-in token there).</li>
+            <li>Restoring a backup that includes an add-on memory service’s files (such as Honcho) onto a new volume finishes on its own: Hermes v1.0.3 needs a second pass for those files, which the template now runs.</li>
+            <li>Revoking a Discord user warns when your Discord allowlist may still let them in; Hermes v1.0.3 also accepts entries written as <code>&lt;@id&gt;</code>, <code>user:id</code> or a username.</li>
+          </ul>
+          <div class="changelog-group">Improvements</div>
+          <ul class="changelog-list">
+            <li>Backup advice now appears at the top of the deploy logs on every start and on the Backup &amp; Restore page: download a backup before upgrading, and to go back, redeploy the previous release and restore it there.</li>
           </ul>
         </div>
 
