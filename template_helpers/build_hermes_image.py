@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -65,7 +66,7 @@ TEMPLATE_IMPORTS = (
 
 
 def run(*args: str | Path, **kwargs) -> None:
-    subprocess.run([str(arg) for arg in args], cwd=SOURCE, check=True, **kwargs)
+    subprocess.run([str(arg) for arg in args], **{"cwd": SOURCE, "check": True, **kwargs})
 
 
 def tools() -> None:
@@ -158,13 +159,33 @@ def frontends() -> None:
         "--icons", "/tmp/hermes-icons", "--out", "/tmp/hermes-products/web", env=env)
     shutil.copytree("/tmp/hermes-products/tui", PAYLOAD / "ui-tui")
     shutil.copytree("/tmp/hermes-products/web", SOURCE / "hermes_cli/web_dist", dirs_exist_ok=True)
+    # The Webapp (Hermes Desktop in a browser, served by the gateway) replaces
+    # the deprecated dashboard. Upstream's own image recipe: install the Desktop
+    # workspace's dependencies, then build. Both run in a private workspace
+    # under .build/, and the bundle lands in apps/desktop/dist-webapp, which
+    # assemble() registers as the "webapp" product. HERMES_WEBAPP_DIST
+    # (Dockerfile) then makes Hermes serve it as a packaged bundle it never
+    # tries to rebuild in the container.
+    run("node", "apps/desktop/scripts/build-webapp.mjs", "--deps-only", env=env)
+    run("node", "apps/desktop/scripts/build-webapp.mjs", env=env)
+    # WhatsApp's Node bridge: without node_modules the first pairing spends
+    # minutes in `npm install`, and the adapter reinstalls on its first connect
+    # after every redeploy, because the install tree is part of the image. Bake
+    # it the way Hermes checks it: npm's own node_modules/.package-lock.json
+    # (`hermes whatsapp`) and the adapter's package.json stamp, the first 16 hex
+    # of its SHA-256 (adapter._file_content_hash; verify() compares the two).
+    bridge = SOURCE / "scripts/whatsapp-bridge"
+    run("npm", "ci", "--no-audit", "--no-fund", "--fetch-retries=5", cwd=bridge)
+    (bridge / "node_modules/.hermes-pkg-hash").write_text(
+        hashlib.sha256((bridge / "package.json").read_bytes()).hexdigest()[:16], encoding="utf-8")
     # Keep TypeScript for the native linting feature; bundler dependencies are
     # build inputs, and the compiled TUI includes its runtime JS dependencies.
     # Under pnpm, node_modules/typescript is a link into the virtual store that
     # is deleted below, so copy it dereferenced (upstream: `cp -RL`).
     typescript = Path("/tmp/hermes-typescript")
     shutil.copytree(SOURCE / "node_modules/typescript", typescript, symlinks=False)
-    for name in ("node_modules", "web", "ui-tui", "apps/shared/node_modules", ".cache"):
+    for name in ("node_modules", "web", "ui-tui", "apps/shared/node_modules", "apps/desktop/node_modules",
+                 ".build", ".cache"):
         target = SOURCE / name
         if target.is_symlink() or target.is_file():
             target.unlink()
@@ -190,7 +211,8 @@ def assemble() -> None:
         site_packages=next(ENVIRONMENT.glob("lib/python*/site-packages")),
         environment=ENVIRONMENT, tools=PAYLOAD / "tools", pm_runtime=PAYLOAD / "pm-runtime",
         resources={name: SOURCE / name for name in RESOURCE_ENV},
-        frontends={"tui": PAYLOAD / "ui-tui", "web": SOURCE / "hermes_cli/web_dist"},
+        frontends={"tui": PAYLOAD / "ui-tui", "web": SOURCE / "hermes_cli/web_dist",
+                   "webapp": SOURCE / "apps/desktop/dist-webapp"},
         stamp=SOURCE / "install-stamp.json",
     ), PAYLOAD)
     # The generic assembler's inline bootstrap is not recognized by this
@@ -309,6 +331,41 @@ if re.fullmatch(r'v\\d+\\.\\d+\\.\\d+', ref):
     # rename upstream must fail the build, not the first request that needs it.
     run(ENVIRONMENT / "bin/python", "-I", "-c", "\n".join(
         f"from {module} import {', '.join(names)}" for module, names in TEMPLATE_IMPORTS), env=check_env)
+    # The template's whole UI path, proven against this release before any user
+    # gets it: the pinned settings server.py writes (template_helpers/
+    # managed_settings.py) must still turn the Webapp on at the exact address it
+    # proxies to, gated by the public URL, with every key locked; the bundle must
+    # be the packaged one; and the baked WhatsApp bridge must pass both of
+    # Hermes' freshness checks. A renamed key or moved check fails the build.
+    run(ENVIRONMENT / "bin/python", "-I", "-c", f"""
+import os, sys, tempfile
+from pathlib import Path
+sys.path[:0] = [{str(SOURCE)!r}, '/app/template_helpers']
+import managed_settings
+url = 'https://example.up.railway.app'
+with tempfile.TemporaryDirectory() as root:
+    home = Path(root) / 'home'
+    home.mkdir()
+    os.environ.update(HERMES_HOME=str(home), HERMES_MANAGED_DIR=str(Path(root) / 'managed'))
+    managed_settings.write(url, Path(root) / 'managed')
+    from gateway.webapp_listener import webapp_settings
+    from hermes_cli.managed_scope import is_key_managed
+    s = webapp_settings(home)
+    assert (s.enabled, s.host, s.port, s.public_url, s.reason) == (
+        True, managed_settings.WEBAPP_HOST, managed_settings.WEBAPP_PORT, url, None), s
+    assert all(is_key_managed(key) for key in managed_settings.PINNED_KEYS)
+    from hermes_cli.web_server_boundary import public_hosts_engage_gate, public_url_hosts
+    for gated in (url, managed_settings.PLACEHOLDER_PUBLIC_URL):
+        assert public_hosts_engage_gate(public_url_hosts(gated)), gated
+from hermes_cli.webapp import packaged_webapp_dist
+dist = packaged_webapp_dist()
+assert dist and (dist / 'index.html').is_file(), dist
+from hermes_cli.main_platform_setup import _whatsapp_bridge_dependencies_current
+from plugins.platforms.whatsapp.adapter import _file_content_hash
+bridge = Path({str(SOURCE / "scripts/whatsapp-bridge")!r})
+assert _whatsapp_bridge_dependencies_current(bridge)
+assert (bridge / 'node_modules/.hermes-pkg-hash').read_text().strip() == _file_content_hash(bridge / 'package.json')
+""", env={**check_env, "HERMES_WEBAPP_DIST": str(SOURCE / "apps/desktop/dist-webapp")})
     run("node", "--version")
     run("npm", "--version")
     run("ffmpeg", "-version", stdout=subprocess.DEVNULL)

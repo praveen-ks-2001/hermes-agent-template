@@ -82,7 +82,8 @@ RUN git clone --depth 1 --branch "${HERMES_REF}" \
             0d1146454c1f98757ec420f14ab480c29dc8367e; \
     fi
 WORKDIR /opt/hermes/repo
-COPY template_helpers/build_hermes_image.py /app/template_helpers/build_hermes_image.py
+# managed_settings.py too: verify proves the release honours the settings it pins.
+COPY template_helpers/build_hermes_image.py template_helpers/managed_settings.py /app/template_helpers/
 COPY requirements.txt /app/requirements.txt
 RUN python3 /app/template_helpers/build_hermes_image.py tools
 
@@ -98,11 +99,15 @@ RUN python3 /app/template_helpers/build_hermes_image.py frontends && \
 
 # The admin server uses only the image-owned wrapper/base environment. PM may
 # select new application generations without changing its dependency imports.
+# HERMES_WEBAPP_DIST: the Webapp bundle frontends() baked. Hermes serves it as
+# a packaged renderer and refuses to rebuild it in the container
+# (hermes_cli/webapp.py), where a rebuild would vanish at the next redeploy.
 ENV PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:${PATH}" \
     HOME=/data \
     HERMES_HOME=/data/.hermes \
-    HERMES_TUI_DIR=/opt/hermes/ui-tui
-# Login shells (`railway ssh`, the dashboard terminal's `bash -l`) reset PATH
+    HERMES_TUI_DIR=/opt/hermes/ui-tui \
+    HERMES_WEBAPP_DIST=/opt/hermes/repo/apps/desktop/dist-webapp
+# Login shells (`railway ssh`, the Webapp terminal's `bash -l`) reset PATH
 # from /etc/profile and would lose the image's `hermes` launcher.
 RUN mkdir -p /data/.hermes && \
     printf '%s\n' 'case ":$PATH:" in *:/opt/hermes/bin:*) ;; *) PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:$PATH" ;; esac' \
