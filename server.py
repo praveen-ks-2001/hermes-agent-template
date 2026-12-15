@@ -250,7 +250,6 @@ def estop_state() -> dict | None:
 
 PAIRING_TTL = 3600
 
-# Native Hermes dashboard — runs on loopback, fronted by our reverse proxy.
 # Hermes' UI is the Webapp (Hermes Desktop in a browser), which the gateway
 # serves on loopback. It is switched on, and pinned to the address this proxy
 # targets, by the managed settings written at every start
@@ -468,19 +467,13 @@ def apply_template_config() -> None:
         _write_config_atomic(config_path, merged)
 
 
-# ── Hermes dashboard auth (so MCP OAuth redirects resolve to the real host) ──
-# v2026.8.27 routes `dashboard.public_url` into should_require_dashboard_auth()
-# (hermes_cli/web_server.py): declaring a public URL turns hermes' own auth gate
-# on even for a loopback bind. That URL is ALSO the base hermes builds MCP OAuth
-# redirect_uris from (_mcp_oauth_callback_url), so suppressing it — the previous
-# fix — left every OAuth MCP server redirecting to http://127.0.0.1:9119, a dead
-# page in the user's browser.
-#
-# So we satisfy the gate instead of dodging it: hermes' bundled `basic` auth
-# provider is configured from the same admin credentials the setup page uses,
-# and HermesSession below logs in on the user's behalf so nobody ever sees a
-# second login screen. Verified live on v2026.8.27: with the gate on, the
-# redirect_uri comes back as https://<public-domain>/api/mcp/oauth/callback/<x>.
+# ── Hermes' sign-in gate ──────────────────────────────────────────────────────
+# The Webapp's public URL (managed settings) turns Hermes' own sign-in gate on
+# even for a loopback bind, and is the base Hermes builds MCP OAuth redirect_uris
+# from, so OAuth MCP servers redirect to the real host. The gate is satisfied,
+# not dodged: Hermes' bundled `basic` provider is configured from the admin
+# credentials, and HermesSession signs in on the user's behalf so nobody ever
+# sees a second login screen.
 
 
 def hermes_dashboard_credentials() -> tuple[str, str]:
@@ -502,8 +495,7 @@ def hermes_dashboard_auth_secret() -> str:
 
     Generated once and kept on the volume. Without a fixed secret hermes mints a
     random key per process, so every gateway restart would invalidate the
-    session HermesSession holds and
-    force a needless re-login.
+    session HermesSession holds and force a needless re-login.
     """
     explicit = os.environ.get("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "").strip()
     if explicit:
@@ -521,21 +513,12 @@ def hermes_dashboard_auth_secret() -> str:
         path.write_text(secret)
         path.chmod(0o600)
     except OSError as e:
-        # Falls back to a per-process value: sessions then die on each dashboard
+        # Falls back to a per-process value: sessions then die on each gateway
         # restart, which HermesSession recovers from silently.
         print(f"[server] could not persist dashboard auth secret: {e}", flush=True)
     return secret
 
 
-# Hermes otherwise generates a new legacy SPA/WS token for every dashboard
-# process. Config saves and restores deliberately respawn that process while an
-# existing Chat page is still open; the page then retries with its old token and
-# every /api/pty + /api/events upgrade is rejected with 403 until the user
-# reloads. Keep the token stable only for this wrapper process's lifetime. It
-# still rotates on every container restart. Gated dashboards mint single-use WS
-# tickets; since v0.23.4 the session-token auth plugin also registers in gated
-# mode, so this token is a live dashboard credential there too — it is never
-# persisted and never handed to the gateway.
 def write_managed_settings() -> None:
     """Pin the Webapp wiring (template_helpers/managed_settings.py) before any
     Hermes process starts. The public URL is Railway's domain, as before; with
@@ -546,42 +529,31 @@ def write_managed_settings() -> None:
     print(f"[server] Hermes Webapp pinned to {HERMES_WEBAPP_URL} (public URL {url})", flush=True)
 
 
-# Env keys that kill the dashboard if a hermes subprocess ever sees them. The
-# dashboard has no respawn supervisor, so each one means every proxied page 503s
-# until the container is redeployed, while /setup and /health stay green.
+# ── Keys the template owns ────────────────────────────────────────────────────
+# Hermes loads $HERMES_HOME/.env into its own os.environ with override=True at
+# startup — AFTER the env build_hermes_env() hands it — so a value in that FILE
+# beats anything we pass. The keys below are the template's alone: stripped from
+# the file at boot and after a restore (_sanitize_env_file), and the first group
+# from every child env too. A restore, a hand edit or Hermes' own key editor can
+# put them there.
 #
-#   HERMES_PARENT_PID            v2026.8.13's _start_parent_death_watchdog()
-#                                (hermes_cli/web_server.py) polls it and
-#                                os._exit(0)s once that pid is gone. It is the
-#                                Electron desktop's orphan guard and is NOT
-#                                gated on HERMES_DESKTOP, so it arms on any
-#                                `hermes dashboard` carrying the key.
-#   HERMES_DASHBOARD_PUBLIC_URL  v2026.8.27 feeds it to
-#                                should_require_dashboard_auth(); a non-loopback
-#                                value turns the auth gate on even for a
-#                                loopback bind, and with no hermes auth provider
-#                                configured the dashboard SystemExits at
-#                                startup. build_hermes_env() re-adds it AFTER
-#                                this strip, paired with the basic-auth
-#                                credentials that satisfy the gate — an inbound
-#                                value would arrive without them.
-#
-# Stripped from BOTH the subprocess env and $HERMES_HOME/.env: hermes loads that
-# file into its own os.environ at startup, so popping alone is not enough
-# (reproduced locally for HERMES_PARENT_PID against v2026.8.13).
-DASHBOARD_KILLING_KEYS = ("HERMES_PARENT_PID", "HERMES_DASHBOARD_PUBLIC_URL")
+#   HERMES_PARENT_PID            Hermes' Electron orphan guard: a Hermes UI
+#                                process carrying it exits once that pid is gone
+#                                (v2026.8.13 web_server parent-death watchdog).
+#   HERMES_DASHBOARD_PUBLIC_URL  the retired dashboard's public URL. The Webapp's
+#                                comes from the managed settings, paired there
+#                                with the sign-in below; a stray value is never
+#                                handed to Hermes.
+STRIPPED_CHILD_KEYS = ("HERMES_PARENT_PID", "HERMES_DASHBOARD_PUBLIC_URL")
 
-# Keys that don't kill the dashboard but change WHO it trusts. hermes loads
-# $HERMES_HOME/.env into its own os.environ with override=True at startup —
-# i.e. AFTER the env build_hermes_env() hands the subprocess — so a value in the
-# FILE beats the credentials we pass. hermes' `basic` provider then registers a
-# different user/password than HermesSession signs in with, every proxied page
-# 502s with DASHBOARD_AUTH_FAILED_HTML, and nothing says why. A restore, a hand
-# edit, or hermes' own Keys tab can all put them there.
-#
-# Only the FILE is policed: hermes_dashboard_credentials() deliberately honours
-# these as explicit overrides when they arrive as real Railway variables.
-DASHBOARD_TRUST_KEYS = (
+# Who Hermes trusts: its `basic` sign-in provider's credentials (the Webapp's
+# too, under these dashboard-era names) and a provisioned session token, which
+# the Webapp honours for loopback clients. In the FILE they would override the
+# credentials HermesSession signs in with (every proxied page 502s with "Could
+# not sign in to Hermes") or hand out a standing credential. Only the FILE is
+# policed: hermes_dashboard_credentials() honours the basic-auth ones as
+# explicit overrides when they arrive as real Railway variables.
+SIGN_IN_KEYS = (
     "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
     "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
     "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH",
@@ -589,24 +561,21 @@ DASHBOARD_TRUST_KEYS = (
     "HERMES_DASHBOARD_SESSION_TOKEN",
 )
 
-# Only a restored or hand-edited .env can carry these, so .env is healed once at
-# boot and after a restore rather than checked on every read.
 # v0.23.4 can read configuration through a pluggable backend
-# (hermes_cli/config_backend.py, HERMES_CONFIG_BACKEND=<kind>). Every /setup
-# save writes $HERMES_HOME/config.yaml, so any non-file backend would silently
-# ignore them all — and refuses `hermes backup`/`import` outright. Kept out of
-# both the .env file and the child env (a Railway variable gets a log line).
+# (hermes_cli/config_backend.py, HERMES_CONFIG_BACKEND=<kind>). The template and
+# its backups work on $HERMES_HOME/config.yaml, and a non-file backend refuses
+# `hermes backup`/`import` outright. Kept out of both the .env file and the
+# child env (a Railway variable gets a log line).
 CONFIG_BACKEND_KEY = "HERMES_CONFIG_BACKEND"
 # v1.0.x: HERMES_IGNORE_USER_CONFIG=1 (a one-off local debugging switch) makes
 # Hermes refuse every config.yaml write (hermes_cli/config_backend.py
-# user_config_ignored) and `hermes dashboard`/`backup`/`import` exit 1 ("config.yaml
-# is ignored in this run", main_ignored_config.py): Setup could not save, every
-# proxied page 503s and Backup/Restore break. Kept out of the .env file and every
-# child env like the config backend. HERMES_SAFE_MODE only skips plugins/MCP and
-# stays allowed.
+# user_config_ignored: no setting in the Webapp could be saved) and
+# `backup`/`import` exit 1 ("config.yaml is ignored in this run"). Kept out of
+# the .env file and every child env like the config backend. HERMES_SAFE_MODE
+# only skips plugins/MCP and stays allowed.
 CONFIG_IGNORED_KEY = "HERMES_IGNORE_USER_CONFIG"
 
-ENV_FILE_FORBIDDEN_KEYS = DASHBOARD_KILLING_KEYS + DASHBOARD_TRUST_KEYS + (CONFIG_BACKEND_KEY, CONFIG_IGNORED_KEY)
+ENV_FILE_FORBIDDEN_KEYS = STRIPPED_CHILD_KEYS + SIGN_IN_KEYS + (CONFIG_BACKEND_KEY, CONFIG_IGNORED_KEY)
 
 
 _config_backend_warned = False
@@ -718,7 +687,7 @@ def build_hermes_env() -> dict[str, str]:
     # Drop inbound values first: the template is the only thing allowed to
     # decide these (this pop covers a Railway service variable, which lands in
     # our own os.environ; _sanitize_env_file() covers the .env file).
-    for key in (*DASHBOARD_KILLING_KEYS, CONFIG_IGNORED_KEY):
+    for key in (*STRIPPED_CHILD_KEYS, CONFIG_IGNORED_KEY):
         env.pop(key, None)
     backend = env.get(CONFIG_BACKEND_KEY, "").strip().lower()
     if backend and backend != "file":
@@ -782,7 +751,7 @@ def _sanitize_env_file() -> None:
 #      the Hermes React SPA's plain fetch() calls don't reliably include it,
 #      causing every proxied API call to 401.
 # Cookies are auto-included on every same-origin request (navigation + XHR)
-# so both the setup UI and the proxied Hermes dashboard work with one login.
+# so both the admin page and the proxied Hermes Webapp work with one login.
 #
 # The SECRET is regenerated on every process start. That means any ADMIN_PASSWORD
 # change via Railway → redeploy → all existing cookies invalidate → users re-login.
@@ -1167,7 +1136,7 @@ class Gateway:
             line = ANSI_ESCAPE.sub("", raw.decode(errors="replace").rstrip())
             self.logs.append(line)
         # Pipe EOF can arrive before asyncio has published returncode. Wait for
-        # the process verdict so a native Dashboard Stop (exit 0) is not mistaken
+        # the process verdict so a native stop (exit 0) is not mistaken
         # for an unexpected exit and immediately respawned.
         rc = await proc.wait()
         planned_stop = proc in self._planned_stops
@@ -1178,8 +1147,8 @@ class Gateway:
         # A deliberate stop()/restart()/reset owns its own lifecycle — don't respawn.
         if planned_stop or self._stopping:
             return
-        # Hermes' native dashboard Stop writes a planned-stop marker before
-        # signalling the gateway. A clean stop exits 0; respect that verdict
+        # A native stop (`hermes gateway stop`, e.g. typed in Hermes' terminal)
+        # writes a planned-stop marker before signalling the gateway. A clean stop exits 0; respect that verdict
         # even though this wrapper did not initiate the stop itself. Restarts
         # still exit 75, while crashes and unexpected signals exit nonzero.
         if rc == 0:
@@ -1902,12 +1871,13 @@ NATIVE_GATEWAY_LIFECYCLE_PATHS = frozenset({
     # and start gateways, so they share the lifecycle lock.
     "/api/gateway/migrate/backends/apply", "/api/gateway/migrate/backends/restore",
 })
-# v0.23.4 dashboard restore/import routes (web_routers/ops.py, transfer.py).
-# They run `hermes import` with the gateway and dashboard live and skip
+# Hermes' own restore/import routes (web_routers/ops.py, transfer.py; the Webapp's
+# Backup & Transfer calls them).
+# They run `hermes import` with the gateway live and skip
 # everything Setup → Backup does around a restore: the pre-restore safety
-# snapshot, stopping both children, the .env sanitising that keeps the
-# dashboard alive, pairing-dir consolidation and the restore-state record that
-# survives a redeploy. Refused here so a restore always takes the safe path.
+# snapshot, stopping Hermes, the .env sanitising, pairing-dir consolidation and
+# the restore-state record that survives a redeploy. Refused here so a restore
+# always takes the safe path.
 NATIVE_RESTORE_PATHS = frozenset({"/api/ops/import", "/api/ops/import-upload", "/api/ops/transfer/restore"})
 NATIVE_SETUP_WRITE_PATHS = frozenset({"/api/config", "/api/env", "/api/model/set"})
 NATIVE_GATEWAY_ONBOARDING_PATH = re.compile(r"/api/messaging/(?:telegram|whatsapp)/onboarding/[^/]+/apply")
@@ -2431,7 +2401,7 @@ BACKUP_INCOMPLETE_RC = 1
 # running". Our own asyncio `backup_lock` cannot prevent this — it only
 # serializes OUR two callers, while hermes' snapshot path is reachable
 # independently (e.g. `/backup snapshot` — `/snapshot` before v1.0.x — typed in the proxied Chat tab, or the native
-# dashboard's own detached backup action). Distinguishing rc 2 matters most on
+# Hermes UI's own detached backup action). Distinguishing rc 2 matters most on
 # the restore path, where a generic failure is reported as "could not create a
 # complete pre-restore safety snapshot" — which reads as "your data is
 # unbackupable" when the real cause is a quarter-second lock collision that
@@ -2713,7 +2683,7 @@ def _sweep_stale_backup_tmpdirs() -> None:
     # these accumulate on the volume forever.
     #
     # Age guard, not a blanket delete: our own calls are serialized by
-    # backup_lock, but hermes' dashboard has its own detached `hermes backup`
+    # backup_lock, but Hermes' UI has its own detached `hermes backup`
     # action, so a fresh partial may belong to a run that is still writing.
     # One hour is far beyond BACKUP_SUBPROCESS_TIMEOUT (10 min), so anything
     # older cannot still be in flight.
