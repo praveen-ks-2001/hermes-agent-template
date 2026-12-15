@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 import zipfile
 
-from test_v2026_9_24_config_safety import ConfigSafetyFixture
+from server_fixture import ServerFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "template_helpers" / "pre_upgrade_backup.py"
@@ -237,7 +237,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(list((self.home / "backups").glob(".pre-upgrade-*")))
 
 
-class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class ServerIntegrationTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
         self.server.guard = lambda _request: None
@@ -260,8 +260,8 @@ class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCa
         self.server._run_pre_upgrade_backup = backup_step
         self.server._prepare_hermes = prepare
         self.server.dash.start = AsyncMock(return_value=True)
-        with patch.object(self.server, "is_config_complete", return_value=False):
-            await self.server._initialize_hermes()
+        self.server.gw.start = AsyncMock(return_value=True)
+        await self.server._initialize_hermes()
         self.assertEqual(order, ["backup", "prepare:startup"])
         self.assertEqual(backup.read_marker(self.home), "v0.23.4")
 
@@ -276,8 +276,8 @@ class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCa
         self.server._run_pre_upgrade_backup = AsyncMock()
         self.server._prepare_hermes = prepare
         self.server.dash.start = AsyncMock(return_value=True)
-        with patch.object(self.server, "is_config_complete", return_value=False):
-            await self.server._initialize_hermes()
+        self.server.gw.start = AsyncMock(return_value=True)
+        await self.server._initialize_hermes()
         self.assertNotIn("HERMES_CONFIG_BACKEND", seen[0])
         self.assertIn("OPENROUTER_API_KEY=k", seen[0])
 

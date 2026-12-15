@@ -16,42 +16,15 @@ import zipfile
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 
-from test_v2026_9_24_config_safety import ConfigSafetyFixture
+from server_fixture import ServerFixture
 
 
-class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
         self.real_guard = self.server.guard
         self.server.guard = lambda _: None
         self.server._verified_root_gateway_pid = Mock(return_value=None)
-
-    async def test_seeded_save_removes_obsolete_model_fields_with_real_writer(self):
-        # The target writer rejects omitted paths unless atomic_config_replace
-        # is used. A mocked writer would miss the fresh-setup regression.
-        self.server._write_config_atomic = self.real_writer
-        config = self.home / "config.yaml"
-        config.write_text("_config_version: 50\nmodel:\n  provider: auto\n  base_url: ''\ncustom_section:\n  keep: yes\nmcp_servers:\n  example:\n    enabled: false\n")
-        self.server.write_config_yaml({"MINIMAX_API_KEY": "synthetic-key", "LLM_MODEL": "MiniMax-M2.7"})
-        value = self.server._read_config_for_write(config)
-        self.assertNotIn("base_url", value["model"])
-        self.assertTrue(value["custom_section"]["keep"])
-        self.assertFalse(value["mcp_servers"]["example"]["enabled"])
-
-    async def test_duplicate_yaml_does_not_replace_credentials(self):
-        config = self.home / "config.yaml"
-        before = "model: {default: first}\nmodel: {default: second}\n"
-        config.write_text(before)
-        self.server.ENV_FILE.write_text("MINIMAX_API_KEY=old\n")
-
-        class Save:
-            async def json(self):
-                return {"vars": {"MINIMAX_API_KEY": "new", "LLM_MODEL": "new"}}
-
-        response = await self.server.api_config_put(Save())
-        self.assertEqual(response.status_code, 500)
-        self.assertEqual(config.read_text(), before)
-        self.assertEqual(self.server.ENV_FILE.read_text(), "MINIMAX_API_KEY=old\n")
 
     async def test_dependency_apply_preserves_stopped_gateway_and_configuration(self):
         config = self.home / "config.yaml"
@@ -76,9 +49,8 @@ class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.server.gw.start = AsyncMock()
         self.server.dash.stop = AsyncMock()
         self.server.dash.start = AsyncMock()
-        with patch.object(self.server, "is_config_complete", return_value=True):
-            await self.server.api_dependencies_apply(object())
-        self.server.gw.start.assert_awaited_once_with(write_config=False)
+        await self.server.api_dependencies_apply(object())
+        self.server.gw.start.assert_awaited_once_with()
 
     async def test_reload_waits_for_config_lifecycle_and_refuses_active_backup(self):
         self.server.gw.stop = AsyncMock()
@@ -158,12 +130,6 @@ class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health.status_code, 200)
         self.assertEqual(json.loads(health.body)["preparation"], "running")
 
-    async def test_config_read_does_not_wait_for_network_bound_preparation(self):
-        self.server.preparation["state"] = "running"
-        async with self.server.cfg_lock:
-            response = await asyncio.wait_for(self.server.api_config_get(object()), timeout=.1)
-        self.assertEqual(response.status_code, 503)
-
     async def test_safety_backup_progress_is_visible_and_failure_restores_prior_state(self):
         self.server.gw.stop = AsyncMock()
         self.server.dash.stop = AsyncMock()
@@ -213,7 +179,6 @@ class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server._email_authserv_missing(), ["default"])
         self.server.ENV_FILE.write_text("EMAIL_AUTHSERV_ID=synthetic.invalid\n")
         self.assertEqual(self.server._email_authserv_missing(), [])
-        self.assertNotIn("EMAIL_AUTHSERV_ID", {item[0] for item in self.server.ENV_VARS})
 
     async def test_email_pin_notice_follows_native_nested_and_extra_precedence(self):
         config = self.home / "config.yaml"
@@ -226,7 +191,7 @@ class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server._email_authserv_missing(), ["default"])
 
     async def test_gateway_spawn_failure_is_not_reported_as_success(self):
-        self.server.write_config_yaml = lambda _: None
+        self.server.apply_template_config = lambda: None
         with patch.object(self.server.asyncio, "create_subprocess_exec", side_effect=FileNotFoundError("synthetic missing binary")):
             response = await self.server.api_gw_start(object())
         self.assertEqual(response.status_code, 503)
@@ -245,10 +210,11 @@ class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
     async def test_initializer_reports_dashboard_spawn_failure(self):
         self.server._prepare_hermes = AsyncMock(return_value=True)
         self.server.dash.start = AsyncMock(return_value=False)
-        self.server.gw.start = AsyncMock()
+        self.server.gw.start = AsyncMock(return_value=True)
         await self.server._initialize_hermes()
         self.assertEqual(self.server.preparation["state"], "failed")
-        self.server.gw.start.assert_not_awaited()
+        # Hermes runs without a provider now, so the gateway is always attempted first.
+        self.server.gw.start.assert_awaited_once()
 
     async def test_interrupted_import_gate_survives_fresh_server_import(self):
         import importlib.util
@@ -276,8 +242,8 @@ class UpgradeTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(self.server._restore_state())
 
         self.server.dash.start = start
-        with patch.object(self.server, "is_config_complete", return_value=False):
-            await self.server._initialize_hermes()
+        self.server.gw.start = AsyncMock(return_value=True)
+        await self.server._initialize_hermes()
         self.server._prepare_hermes.assert_awaited_once_with("restore")
         self.assertIsNone(self.server._restore_state())
 

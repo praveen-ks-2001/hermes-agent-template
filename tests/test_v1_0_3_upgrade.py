@@ -13,10 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from test_v2026_9_24_config_safety import ROOT, ConfigSafetyFixture
+from server_fixture import ROOT, ServerFixture
 
 
-class PreparationTests(ConfigSafetyFixture, unittest.TestCase):
+class PreparationTests(ServerFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         from template_helpers import prepare_hermes
@@ -92,30 +92,14 @@ class PreparationTests(ConfigSafetyFixture, unittest.TestCase):
         self.assertIn("timed out", self._ensure(3, {"state": "timeout", "installed": [], "owed": ["google"]})[0])
 
 
-class ConfigWriterTests(ConfigSafetyFixture, unittest.TestCase):
-    def test_setup_save_no_longer_seeds_an_unread_turn_cap(self):
-        # Hermes reads agent.max_turns (unset = unlimited); agent.max_iterations
-        # was never read. An existing copy is left untouched.
-        config = self.home / "config.yaml"
-        config.write_text("_config_version: 58\nagent:\n  max_iterations: 50\n", encoding="utf-8")
-        self.server.write_config_yaml({"OPENROUTER_API_KEY": "synthetic-key", "LLM_MODEL": "openrouter/auto"})
-        agent = self.server._read_config_for_write(config)["agent"]
-        self.assertEqual(agent.get("max_iterations"), 50)
-        self.assertNotIn("max_turns", agent)
-        config.write_text("_config_version: 58\n", encoding="utf-8")
-        self.server.write_config_yaml({"OPENROUTER_API_KEY": "synthetic-key", "LLM_MODEL": "openrouter/auto"})
-        agent = self.server._read_config_for_write(config)["agent"]
-        self.assertNotIn("max_iterations", agent)
 
-
-class ChatOnlyGatewayTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class ChatOnlyGatewayTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     """v1.0.x dashboard Chat runs in a gateway and starts a --sessions-only one when none runs."""
 
     def setUp(self):
         super().setUp()
         self.server.preparation.update(state="ready")
         self.server._native_gateway_action_busy = AsyncMock(return_value=None)
-        self.server.is_config_complete = Mock(return_value=True)
         self.server._verified_root_gateway_pid = Mock(return_value=4242)
         self.server._run_hermes_cli = AsyncMock(return_value=(0, "stopped"))
 
@@ -149,7 +133,7 @@ class ChatOnlyGatewayTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase
         self.server.gw.start = AsyncMock(return_value=True)
         with patch("gateway.run_sessions_only.running_gateway_is_sessions_only", return_value=True):
             await self.server._reconcile_stray_gateway()
-        self.server.gw.start.assert_awaited_once_with(write_config=False)
+        self.server.gw.start.assert_awaited_once_with()
 
     async def test_gateway_starts_before_dashboard_and_never_keeps_it_down(self):
         order = []
@@ -170,7 +154,7 @@ class ChatOnlyGatewayTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase
         self.assertIn('{**build_maintenance_env(), "PYTHONUNBUFFERED": "1"}', source)  # manual backup job
 
 
-class DashboardConnectionTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class DashboardConnectionTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     """v1.0.x no longer puts the session token into dashboard HTML."""
 
     def setUp(self):
@@ -225,7 +209,7 @@ class DashboardConnectionTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTest
         self.assertIsNone(kind("GET", "/api/messaging/catalog/feishu/install"))
 
 
-class RestoreRerunTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class RestoreRerunTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     """v1.0.x `hermes import` asks for a second run when a memory provider arrived with the archive."""
 
     def setUp(self):
@@ -306,7 +290,7 @@ class RestoreRerunTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.server.preparation["requires_restore"])
 
 
-class RevokeAndBannerTests(ConfigSafetyFixture, unittest.TestCase):
+class RevokeAndBannerTests(ServerFixture, unittest.TestCase):
     def test_discord_allowlist_spellings_make_a_revoke_advisory(self):
         with patch.dict("os.environ", {"DISCORD_ALLOWED_USERS": "<@123>"}):
             blockers, advisories = self.server._pairing_revoke_grants("discord", "123")
@@ -323,7 +307,7 @@ class RevokeAndBannerTests(ConfigSafetyFixture, unittest.TestCase):
         self.assertIn("redeploy your previous release and restore the backup there", script)
 
 
-class IgnoredConfigTests(ConfigSafetyFixture, unittest.TestCase):
+class IgnoredConfigTests(ServerFixture, unittest.TestCase):
     def test_ignore_user_config_switch_never_reaches_hermes(self):
         self.assertIn("HERMES_IGNORE_USER_CONFIG", self.server.ENV_FILE_FORBIDDEN_KEYS)
         with patch.dict("os.environ", {"HERMES_IGNORE_USER_CONFIG": "1", "HERMES_SAFE_MODE": "1"}):

@@ -14,14 +14,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
-from test_v2026_9_24_config_safety import ConfigSafetyFixture
+from server_fixture import ServerFixture
 
 
 def json_request(body: dict, path: str = "/setup/api/x"):
     return SimpleNamespace(json=AsyncMock(return_value=body), headers={}, url=SimpleNamespace(path=path))
 
 
-class DashboardSignInTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class DashboardSignInTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     async def test_login_mints_the_https_cookie_shape_railway_requests_use(self):
         # v0.23.4 reads only __Host- names on a request it sees as HTTPS (every
         # browser request through Railway's edge carries X-Forwarded-Proto).
@@ -50,7 +50,7 @@ class DashboardSignInTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase
         self.assertFalse(client._trust_env)
 
 
-class EnvironmentTests(ConfigSafetyFixture, unittest.TestCase):
+class EnvironmentTests(ServerFixture, unittest.TestCase):
     def test_env_file_cannot_relaunch_hermes_in_another_home(self):
         (self.home / ".env").write_text(
             "HERMES_HOME=/tmp/elsewhere\nHERMES_MANAGED_DIR=/tmp/managed\nGATEWAY_STATUS_REPORT_URL=http://x\n"
@@ -84,7 +84,7 @@ class ConfigBackendStartupTests(unittest.TestCase):
         # Hermes code imported by server.py exits the process under a non-file
         # backend ("Hermes does not start without its remote config").
         import importlib.util, tempfile, uuid
-        from test_v2026_9_24_config_safety import ROOT
+        from server_fixture import ROOT
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
                 os.environ, {"ADMIN_PASSWORD": "x", "HERMES_HOME": tmp, "HERMES_CONFIG_BACKEND": "remote"}):
             spec = importlib.util.spec_from_file_location(f"srv_{uuid.uuid4().hex}", ROOT / "server.py")
@@ -93,7 +93,7 @@ class ConfigBackendStartupTests(unittest.TestCase):
             self.assertNotIn("HERMES_CONFIG_BACKEND", os.environ)
 
 
-class PreparationReasonTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class PreparationReasonTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     async def test_a_crash_before_any_event_reports_its_last_line(self):
         script = Path(self.tmp.name) / "prepare_hermes.py"
         script.write_text("import sys\nprint('Remote Config: Hermes does not start without its remote config.')\nsys.exit(1)\n")
@@ -105,29 +105,8 @@ class PreparationReasonTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCa
         self.assertIn("does not start without its remote config", self.server.preparation["message"])
 
 
-class GeneratedSecretTests(ConfigSafetyFixture, unittest.TestCase):
-    KEY = "HERMES_CUSTOM_API_EXAMPLE_COM_06731698_API_KEY"
 
-    def test_hermes_generated_key_names_are_masked_and_round_trip(self):
-        masked = self.server.mask({self.KEY: "sk-live-1234567890", "HERMES_MODEL_API_KEY": "abc", "LLM_MODEL": "m"})
-        self.assertTrue(masked[self.KEY].endswith("***"))
-        self.assertNotIn("1234567890", masked[self.KEY])
-        self.assertEqual(masked["HERMES_MODEL_API_KEY"], "***")
-        self.assertEqual(masked["LLM_MODEL"], "m")
-        restored = self.server.unmask({self.KEY: masked[self.KEY]}, {self.KEY: "sk-live-1234567890"})
-        self.assertEqual(restored[self.KEY], "sk-live-1234567890")
-
-    def test_removing_a_provider_drops_hermes_copies_of_that_key_only(self):
-        provider = sorted(self.server.SECRET_KEYS)[0]
-        existing = {provider: "sk-removed", self.KEY: "sk-removed",
-                    "HERMES_CUSTOM_OTHER_HOST_00000000_API_KEY": "sk-other"}
-        merged = {**existing, provider: ""}
-        self.server.drop_generated_key_copies(existing, merged)
-        self.assertEqual(merged[self.KEY], "")
-        self.assertEqual(merged["HERMES_CUSTOM_OTHER_HOST_00000000_API_KEY"], "sk-other")
-
-
-class PairingTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class PairingTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
         self.server.guard = lambda _request: None
@@ -176,7 +155,7 @@ class PairingTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 503)
 
 
-class BackupPolicyTests(ConfigSafetyFixture, unittest.TestCase):
+class BackupPolicyTests(ServerFixture, unittest.TestCase):
     def touch(self, rel: str) -> None:
         path = self.home / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,7 +180,7 @@ class BackupPolicyTests(ConfigSafetyFixture, unittest.TestCase):
 
 class RestoreRefusalTests(unittest.TestCase):
     def setUp(self):
-        from test_v2026_9_24_config_safety import ROOT
+        from server_fixture import ROOT
         import importlib.util, uuid
         spec = importlib.util.spec_from_file_location(f"srv_{uuid.uuid4().hex}", ROOT / "server.py")
         with patch.dict(os.environ, {"ADMIN_PASSWORD": "x", "HERMES_HOME": "/tmp/hermes-restore-refusal"}):
@@ -218,12 +197,11 @@ class RestoreRefusalTests(unittest.TestCase):
         self.assertFalse(unchanged(0, "Import complete"))
 
 
-class StrayGatewayTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class StrayGatewayTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
         self.server.preparation.update(state="ready")
         self.server._native_gateway_action_busy = AsyncMock(return_value=None)
-        self.server.is_config_complete = Mock(return_value=True)
 
     async def test_stray_gateway_is_stopped_while_setup_says_stopped(self):
         self.server.gw.desired_running = False
@@ -246,7 +224,7 @@ class StrayGatewayTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.server._verified_root_gateway_pid = Mock(return_value=4242)
         self.server.gw.start = AsyncMock(return_value=True)
         await self.server._reconcile_stray_gateway()
-        self.server.gw.start.assert_awaited_once_with(write_config=False)
+        self.server.gw.start.assert_awaited_once_with()
 
     async def test_our_own_gateway_and_maintenance_are_left_alone(self):
         self.server.gw.proc = SimpleNamespace(pid=4242, returncode=None)
@@ -268,7 +246,7 @@ class StrayGatewayTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gw.desired_running)
 
 
-class ReadinessTests(ConfigSafetyFixture, unittest.TestCase):
+class ReadinessTests(ServerFixture, unittest.TestCase):
     def test_status_says_starting_until_hermes_records_serving(self):
         gw = self.server.gw
         gw.proc = SimpleNamespace(pid=555, returncode=None)
@@ -283,7 +261,7 @@ class ReadinessTests(ConfigSafetyFixture, unittest.TestCase):
         self.assertEqual(gw.status()["state"], "starting")
 
 
-class MaintenanceStopTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class MaintenanceStopTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     async def test_stop_failure_reports_hermes_reason(self):
         self.server._verified_root_gateway_pid = Mock(return_value=77)
         self.server._run_hermes_cli = AsyncMock(return_value=(1, "Refusing: 2 sessions are live"))
@@ -292,7 +270,7 @@ class MaintenanceStopTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase
         self.assertEqual(self.server._run_hermes_cli.await_args.args, ("gateway", "stop", "--yes"))
 
 
-class BrowserPolicyTests(ConfigSafetyFixture, unittest.TestCase):
+class BrowserPolicyTests(ServerFixture, unittest.TestCase):
     def policy(self, config: dict, env: dict | None = None) -> dict:
         config = json.loads(json.dumps(config))
         self.server._apply_browser_policy(config, env or {})
@@ -320,15 +298,8 @@ class BrowserPolicyTests(ConfigSafetyFixture, unittest.TestCase):
         self.assertEqual(self.policy(reenabled)["agent"]["disabled_toolsets"], [])
 
 
-class CopilotTests(ConfigSafetyFixture, unittest.TestCase):
-    def test_copilot_cannot_be_selected_but_existing_volumes_stay_configured(self):
-        self.assertNotIn("COPILOT_GITHUB_TOKEN", self.server.HERMES_PROVIDER_IDS)
-        self.assertIn("COPILOT_GITHUB_TOKEN", self.server.PROVIDER_KEYS)
-        page = (Path(__file__).resolve().parents[1] / "templates" / "index.html").read_text(encoding="utf-8")
-        self.assertNotIn("'GitHub Copilot'", page)
 
-
-class NativeRestoreTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class NativeRestoreTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     async def test_dashboard_restore_routes_point_to_setup(self):
         self.server.guard = lambda _request: None
         self.server._proxy_to_dashboard = AsyncMock(side_effect=AssertionError("must not reach Hermes"))

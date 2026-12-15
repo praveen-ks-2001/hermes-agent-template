@@ -11,6 +11,20 @@ release.
 
 ---
 
+## release/v1.0.3/2 — December 16, 2026
+**Hermes v1.0.3 · minor**
+
+### Improvements
+- AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup's forms did. Setup's first page became an Overview showing what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.
+- Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.
+- Reset settings sets Hermes' settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.
+- Status shows how full the volume is.
+
+### Bug fixes
+- Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.
+
+---
+
 ## release/v1.0.3/1 — December 13, 2026
 **Hermes v1.0.3 · major (Hermes upgrade, from v0.23.4)**
 

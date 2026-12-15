@@ -629,18 +629,6 @@
   }
   .hint { font-size: 12px; color: var(--text-dim); margin-top: 6px; }
   .hint.warn { color: var(--yellow); }
-  .codex-setup { --text-dim: #9ba6b6; }
-  .codex-setup h3 { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
-  .codex-setup .hint { line-height: 1.6; margin-top: 8px; max-width: 75ch; }
-  .codex-setup .codex-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
-  .codex-setup .codex-model { margin-top: 24px; }
-  .codex-model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
-  .codex-model-row .btn { white-space: nowrap; min-height: 38px; }
-  .codex-setup .codex-ready { color: var(--green); margin-top: 12px; }
-  @media (max-width: 600px) {
-    .codex-model-row { grid-template-columns: 1fr; }
-    .codex-model-row .btn { width: 100%; }
-  }
   code { font-family: var(--font-mono); color: var(--accent); }
   .field-gap { margin-top: 12px; }
 
@@ -1053,39 +1041,38 @@
   <!-- Sidebar -->
   <nav id="sidebar" :class="{open: menuOpen}" @click="menuOpen = false">
 
-    <div class="nav-group-label">Setup</div>
-    <div class="nav-item" :class="{active: page==='setup'}" @click="page='setup'">
+    <div class="nav-group-label">Hermes</div>
+    <div class="nav-item" :class="{active: page==='setup'}" @click="page='setup'; loadOverview()">
       <span class="nav-icon">⚡</span>
-      <span>Setup</span>
+      <span>Overview</span>
     </div>
 
-    <div class="nav-group-label" style="margin-top:8px">Dashboard</div>
     <div class="nav-item highlight"
-         @click="window.location.href='/?force=1'"
-         title="Open the native Hermes dashboard — providers, skills, analytics, sessions">
+         @click="window.location.href='/'"
+         title="Open Hermes — chat, AI providers, connections, skills and every other setting">
       <span class="nav-icon">⬢</span>
-      <span>Hermes Dashboard</span>
+      <span>Open Hermes</span>
       <span class="nav-arrow">→</span>
     </div>
 
     <div class="nav-group-label" style="margin-top:8px">Monitor</div>
     <div class="nav-item"
-         :class="{active: page==='status', locked: !isSetupDone}"
-         @click="isSetupDone && (page='status')">
+         :class="{active: page==='status'}"
+         @click="page='status'">
       <span class="nav-icon">◎</span>
       <span>Status</span>
     </div>
     <div class="nav-item"
-         :class="{active: page==='logs', locked: !isSetupDone}"
-         @click="isSetupDone && (page='logs')">
+         :class="{active: page==='logs'}"
+         @click="page='logs'">
       <span class="nav-icon">≡</span>
       <span>Logs</span>
     </div>
 
     <div class="nav-group-label" style="margin-top:8px">Manage</div>
     <div class="nav-item"
-         :class="{active: page==='users', locked: !isSetupDone}"
-         @click="isSetupDone && (page='users')">
+         :class="{active: page==='users'}"
+         @click="page='users'">
       <span class="nav-icon">◈</span>
       <span>Users</span>
       <span class="nav-badge" :class="{visible: pendingCount>0}" x-text="pendingCount"></span>
@@ -1130,7 +1117,7 @@
 
     <div class="nav-item danger" @click="resetConfig()">
       <span class="nav-icon">⊘</span>
-      <span>Reset Config</span>
+      <span>Reset settings</span>
     </div>
 
     <div class="nav-item" @click="window.location.href='/logout'">
@@ -1155,449 +1142,78 @@
       <div class="hindsight-upgrade-notice" role="note" style="margin:20px;" x-text="warning"></div>
     </template>
 
-    <!-- ── Setup panel ─────────────────────────────── -->
+    <!-- ── Overview panel ──────────────────────────── -->
+    <!-- Read-only since v1.0.3/2. Hermes' own UI is the only place providers,
+         models and connections change; this shows what Hermes itself reports
+         (/setup/api/hermes/overview) and links into Hermes to change it. -->
     <div class="panel" :class="{active: page==='setup'}">
       <div class="panel-header">
-        <div class="panel-title">Setup</div>
-        <div class="panel-subtitle">Configure your Hermes Agent</div>
+        <div class="panel-title">Overview</div>
+        <div class="panel-subtitle">What your Hermes is set up with</div>
       </div>
       <div class="panel-body">
 
         <div class="hindsight-upgrade-notice" x-show="status.hindsight_configured === true" role="note">
           <strong>Check Hindsight memory after this upgrade</strong>
-          <p>At least one profile uses Hindsight. This update keeps your stored memories and plugin source. Older Hindsight plugins can need an update before setup or dependency repair works. Check <a href="/?force=1">Hermes Dashboard</a> &rarr; Plugins and Memory for each affected profile; review custom plugin changes before updating, then test recall and retention.</p>
+          <p>At least one profile uses Hindsight. This update keeps your stored memories and plugin source. Older Hindsight plugins can need an update before setup or dependency repair works. Check the memory settings in <a href="/">Hermes</a> for each affected profile; review custom plugin changes before updating, then test recall and retention.</p>
         </div>
 
         <div class="hindsight-upgrade-notice" x-show="status.email_authserv_missing?.length" x-cloak role="note">
           <strong>Email needs a receiving-server authentication setting</strong>
-          <p>In <a href="/?force=1">Hermes Dashboard</a> &rarr; Channels &rarr; Email, set <strong>Receiving MTA authserv-id</strong> to the exact value in your receiving server’s topmost Authentication-Results header. Profiles: <span x-text="(status.email_authserv_missing || []).join(', ')"></span>. Until configured, authenticated incoming mail is rejected even if the account connects. After saving, test with a new email.</p>
+          <p>In <a href="/">Hermes</a>, open the Email connection and set <strong>Receiving MTA authserv-id</strong> to the exact value in your receiving server’s topmost Authentication-Results header. Profiles: <span x-text="(status.email_authserv_missing || []).join(', ')"></span>. Until configured, authenticated incoming mail is rejected even if the account connects. After saving, test with a new email.</p>
         </div>
 
-        <div style="background:rgba(98,114,255,0.06);border:1px solid rgba(98,114,255,0.2);border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:13px;color:var(--text-dim);">
-          New to Hermes? Head over to the <a href="#" @click.prevent="page='guide'" style="color:var(--accent2);text-decoration:none;font-weight:500;">How to Setup</a> section for a step-by-step guide on getting started.
+        <div class="card" x-show="!overview.loaded" x-cloak>
+          <p class="hint" style="margin:0;">Reading Hermes’ settings…</p>
         </div>
 
-        <!-- LLM Provider -->
-        <div class="section-label">
-          LLM Provider
-          <span class="req-note">* required</span>
+        <div class="hindsight-upgrade-notice" x-show="overview.loaded && !overview.available" x-cloak role="status">
+          <strong>Hermes isn’t answering right now</strong>
+          <p x-text="overview.reason"></p>
+          <p>Its settings show here once it is running. See <a href="#" @click.prevent="page='status'">Status</a> to start it or check why.</p>
         </div>
-        <div class="card">
-          <p class="hint" style="margin:0 0 12px;line-height:1.55;">
-            Select a provider, add its API key or connect an account, and choose a model. Then click <strong>Save &amp; Start</strong>.
-            You can add multiple providers — each saves alongside the others.
-            Configured providers appear in the list below with a Remove button.
-            Every provider Hermes supports is also manageable from the
-            <a href="/?force=1" style="color:var(--accent2);text-decoration:none;font-weight:500;">Hermes Dashboard</a>
-            &rarr; <strong>Keys</strong> tab.
-          </p>
+
+        <template x-if="overview.available">
           <div>
-            <label class="field-label">Provider</label>
-            <select x-model="selectedProvider" @change="onProviderChange()">
-              <option value="">— Select provider —</option>
-              <template x-for="(p, name) in providerMap" :key="name">
-                <option :value="name" x-text="name"></option>
-              </template>
-            </select>
-          </div>
+            <div class="hindsight-upgrade-notice" x-show="!overview.providers.length" role="note">
+              <strong>Choose an AI provider to start chatting</strong>
+              <p>Hermes asks for one when you open it: paste an API key (OpenRouter, Anthropic, OpenAI, MiniMax and many more, or any OpenAI-compatible endpoint), or sign in with an account such as Nous Portal or ChatGPT.</p>
+              <a class="btn primary sm" href="/">Open Hermes →</a>
+            </div>
 
-          <!-- Custom Endpoint extra fields -->
-          <template x-if="selectedProvider === 'Custom Endpoint'">
-            <div>
-              <div class="field-gap">
-                <label class="field-label">Provider Name <span style="color:var(--text-dim);font-weight:400;">(optional label)</span></label>
-                <input type="text" :value="vars.CUSTOM_PROVIDER_NAME||''" @input="vars.CUSTOM_PROVIDER_NAME=$event.target.value"
-                       placeholder="e.g. Groq, Together, Perplexity">
+            <div class="section-label">AI provider and model</div>
+            <div class="card" style="padding:0;overflow:hidden;">
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--border);">
+                <span style="font-size:13px;">Model</span>
+                <span style="font-size:13px;word-break:break-all;" x-text="overview.model.name || 'Not chosen yet'"></span>
               </div>
-              <div class="field-gap">
-                <label class="field-label">Base URL</label>
-                <input type="text" :value="vars.CUSTOM_PROVIDER_BASE_URL||''" @input="vars.CUSTOM_PROVIDER_BASE_URL=$event.target.value"
-                       placeholder="https://api.groq.com/openai/v1">
-                <p class="hint">Any OpenAI-compatible endpoint. For more providers configure additional ones from the <a href="/?force=1" style="color:var(--accent2);">Hermes Dashboard</a> → Keys tab.</p>
-              </div>
-            </div>
-          </template>
-
-          <!-- Named OpenAI-compatible routing gateways -->
-          <template x-if="providerMap[selectedProvider]?.isRouter">
-            <div>
-              <div class="field-gap">
-                <label class="field-label">Base URL</label>
-                <input type="text"
-                       :value="vars[providerMap[selectedProvider]?.baseUrlKey]||''"
-                       @input="vars[providerMap[selectedProvider].baseUrlKey]=$event.target.value"
-                       :placeholder="providerMap[selectedProvider]?.baseUrlPlaceholder||''">
-                <p class="hint">
-                  <span x-text="providerMap[selectedProvider]?.baseUrlHint"></span>
-                  <a :href="providerMap[selectedProvider]?.docsUrl" target="_blank" rel="noopener"
-                     style="color:var(--accent2);">Setup guide ↗</a>
-                </p>
-              </div>
-            </div>
-          </template>
-
-          <div class="field-gap" x-show="selectedProvider && providerMap[selectedProvider]?.key">
-            <label class="field-label" x-text="providerMap[selectedProvider]?.keyLabel || 'API Key'"></label>
-            <input type="password"
-                   :value="selectedProvider ? (vars[providerMap[selectedProvider]?.key]||'') : ''"
-                   @input="if(selectedProvider && providerMap[selectedProvider]?.key) vars[providerMap[selectedProvider].key]=$event.target.value"
-                   :placeholder="selectedProvider ? (providerMap[selectedProvider]?.placeholder||'Paste your API key') : ''">
-            <p class="hint" x-show="providerMap[selectedProvider]?.keyHint" x-text="providerMap[selectedProvider]?.keyHint"></p>
-            <p class="hint warn" x-show="providerKeyPrefixMismatch">
-              This key doesn't start with <code x-text="providerMap[selectedProvider]?.keyPrefix"></code>.
-              Hermes will ignore it and the bot won't reply — check you copied the whole key.
-            </p>
-          </div>
-
-          <!-- AWS Bedrock extra fields (after Access Key ID) -->
-          <template x-if="selectedProvider === 'AWS Bedrock'">
-            <div>
-              <div class="field-gap">
-                <label class="field-label">AWS Secret Access Key</label>
-                <input type="password" :value="vars.AWS_SECRET_ACCESS_KEY||''" @input="vars.AWS_SECRET_ACCESS_KEY=$event.target.value"
-                       placeholder="wJalr...">
-              </div>
-              <div class="field-gap">
-                <label class="field-label">AWS Region</label>
-                <input type="text" :value="vars.AWS_DEFAULT_REGION||''" @input="vars.AWS_DEFAULT_REGION=$event.target.value"
-                       placeholder="us-east-1">
-                <p class="hint">Region where your Bedrock models are enabled (e.g. <code>us-east-1</code>, <code>us-west-2</code>, <code>eu-west-1</code>).</p>
-              </div>
-            </div>
-          </template>
-
-          <!-- Azure Foundry extra field (after API Key) -->
-          <template x-if="selectedProvider === 'Azure Foundry'">
-            <div>
-              <div class="field-gap">
-                <label class="field-label">Endpoint URL</label>
-                <input type="text" :value="vars.AZURE_FOUNDRY_BASE_URL||''" @input="vars.AZURE_FOUNDRY_BASE_URL=$event.target.value"
-                       placeholder="https://your-resource.services.ai.azure.com/models">
-                <p class="hint">Your Azure AI Foundry endpoint URL — required.</p>
-              </div>
-            </div>
-          </template>
-
-          <div class="field-gap" x-show="selectedProvider && providerMap[selectedProvider]?.isOauth !== 'codex'">
-            <label class="field-label">LLM Model</label>
-            <input type="text" :value="vars.LLM_MODEL||''" @input="vars.LLM_MODEL=$event.target.value"
-                   :placeholder="providerMap[selectedProvider]?.modelPlaceholder || (selectedProvider === 'xAI Grok (SuperGrok)' || selectedProvider === 'xAI' ? 'e.g. grok-4.3'
-                     : selectedProvider === 'Anthropic (Claude)' ? 'e.g. claude-sonnet-4-20250514'
-                     : selectedProvider === 'AWS Bedrock' ? 'e.g. anthropic.claude-3-5-sonnet-20241022-v2:0'
-                     : selectedProvider === 'Fireworks AI' ? 'e.g. accounts/fireworks/models/llama-v3p1-70b-instruct'
-                     : selectedProvider === 'MiniMax' || selectedProvider === 'MiniMax (China)' ? 'e.g. MiniMax-M3'
-                     : selectedProvider === 'Custom Endpoint' || selectedProvider === 'Azure Foundry' ? 'model-id as required by the endpoint'
-                     : 'e.g. openai/gpt-4o-mini  or  deepseek/deepseek-chat')">
-            <p class="hint" x-show="providerMap[selectedProvider]?.modelHint" x-text="providerMap[selectedProvider]?.modelHint"></p>
-            <p class="hint" x-show="selectedProvider === 'xAI Grok (SuperGrok)' || selectedProvider === 'xAI'">e.g. <code>grok-4.3</code>, <code>grok-4.20-0309-reasoning</code></p>
-            <p class="hint" x-show="selectedProvider === 'Anthropic (Claude)'">e.g. <code>claude-sonnet-4-20250514</code>, <code>claude-opus-4-20250115</code></p>
-            <p class="hint" x-show="selectedProvider === 'AWS Bedrock'">e.g. <code>anthropic.claude-3-5-sonnet-20241022-v2:0</code>, <code>us.meta.llama3-2-90b-instruct-v1:0</code></p>
-            <p class="hint" x-show="selectedProvider === 'Fireworks AI'">Format: <code>accounts/fireworks/models/&lt;model-id&gt;</code></p>
-            <p class="hint" x-show="selectedProvider === 'MiniMax' || selectedProvider === 'MiniMax (China)'">e.g. <code>MiniMax-M3</code>, <code>MiniMax-M2.7</code></p>
-            <p class="hint" x-show="!['xAI Grok (SuperGrok)','xAI','Anthropic (Claude)','AWS Bedrock','Fireworks AI','Atlas Cloud','MiniMax','MiniMax (China)','Custom Endpoint','Azure Foundry','9Router','OmniRoute'].includes(selectedProvider) && selectedProvider">Check your provider's docs for model names. OpenRouter format: <code>provider/model-name</code></p>
-          </div>
-        </div>
-
-        <div class="card codex-setup" x-show="selectedProvider === 'ChatGPT (OAuth)' || codex.status === 'waiting'" x-cloak>
-          <h3>ChatGPT connection</h3>
-          <p class="hint">Sign in on OpenAI’s verification page to authorize this deployment. Hermes manages your connection; no OpenAI API key is needed. For named profiles, use Hermes Dashboard &rarr; Keys.</p>
-          <div aria-live="polite">
-            <p class="hint" x-show="codex.busy">Working…</p>
-            <p class="hint" x-show="codex.connected && codex.status !== 'waiting'">Connected. Choose a model and confirm it below.</p>
-            <template x-if="codex.status === 'waiting'">
-              <div>
-                <p class="hint">Open the verification page, enter this code, and return here. Authorization is checked automatically.</p>
-                <label class="field-label" for="codex-device-code">One-time code</label>
-                <input id="codex-device-code" type="text" readonly :value="codex.user_code" style="font-family:var(--font-mono);font-size:20px;">
-                <div class="codex-actions">
-                  <a class="btn primary" :href="codex.verification_url" target="_blank" rel="noopener noreferrer">Open verification page</a>
-                  <button class="btn" @click="copyCodexCode()">Copy code</button>
-                  <button class="btn" @click="cancelCodex()" :disabled="codex.busy">Cancel authorization</button>
-                </div>
-                <p class="hint" x-show="codex.expires_at">Waiting for approval · code expires <span x-text="codex.expires_at ? new Date(codex.expires_at * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''"></span></p>
-              </div>
-            </template>
-          </div>
-          <p class="hint warn" x-show="codex.error" x-text="codex.error" role="alert"></p>
-          <div class="codex-actions" x-show="codex.status !== 'waiting'">
-            <button class="btn primary" @click="startCodex()" :disabled="codex.busy || saving || configNeedsLoad" x-text="codex.connected ? 'Reconnect ChatGPT' : 'Connect ChatGPT'"></button>
-            <button class="btn danger" x-show="codex.connected" @click="disconnectCodex()" :disabled="codex.busy || saving">Disconnect</button>
-          </div>
-          <div class="codex-model" x-show="codex.connected && selectedProvider === 'ChatGPT (OAuth)' && codex.status !== 'waiting'">
-            <label class="field-label" for="codex-model">ChatGPT model</label>
-            <div class="codex-model-row">
-            <select id="codex-model" x-model="vars.LLM_MODEL" :disabled="codex.modelsLoading || codex.busy || saving">
-              <option value="" x-text="codex.modelsLoading ? 'Loading models…' : '— Select model —'"></option>
-              <template x-if="vars.LLM_MODEL && !codex.models.includes(vars.LLM_MODEL)">
-                <option :value="vars.LLM_MODEL" x-text="vars.LLM_MODEL + ' (saved; not in current list)'" disabled></option>
-              </template>
-              <template x-for="model in codex.models" :key="model"><option :value="model" x-text="model"></option></template>
-            </select>
-            <button class="btn primary" @click="confirmCodexModel()"
-                    :disabled="codex.busy || saving || codex.modelsLoading || !codex.models.includes(vars.LLM_MODEL) || (codex.confirmedModel === vars.LLM_MODEL && modelProvider === 'openai-codex')"
-                    x-text="codex.confirmedModel === vars.LLM_MODEL && modelProvider === 'openai-codex' ? 'Model confirmed' : 'Confirm model'"></button>
-            </div>
-            <p class="hint codex-ready" role="status" x-show="codex.confirmedModel && codex.confirmedModel === vars.LLM_MODEL && modelProvider === 'openai-codex'">ChatGPT is ready. Click <strong>Save &amp; Start</strong> below to apply your settings and start Hermes.</p>
-            <p class="hint">Model choices come from Hermes. Access and usage limits depend on your OpenAI account.</p>
-            <p class="hint warn" x-show="codex.modelsError" x-text="codex.modelsError" role="alert"></p>
-            <div class="codex-actions"><button class="btn" @click="loadCodexModels()" :disabled="codex.modelsLoading">Reload model list</button></div>
-          </div>
-        </div>
-
-        <!-- xAI Grok SuperGrok OAuth — shown when xAI provider is selected -->
-        <div class="card" x-show="selectedProvider === 'xAI Grok (SuperGrok)'" style="border-left:3px solid #6272ff;padding:14px 16px;">
-          <p style="margin:0 0 10px;font-size:13px;font-weight:600;color:#c9d1d9;">xAI Grok — SuperGrok OAuth</p>
-
-          <!-- not yet started -->
-          <template x-if="xai.status === 'none'">
-            <div>
-              <p class="hint" style="margin:0 0 10px;">Connect your SuperGrok subscription. Click below — a new tab will open where you enter a short code to authorise this deployment. No API key needed; tokens auto-refresh.</p>
-              <button class="btn primary" style="width:100%;" @click="startXaiOauth()" :disabled="xai.loading">
-                <span x-show="!xai.loading">Connect SuperGrok</span>
-                <span x-show="xai.loading">Starting…</span>
-              </button>
-              <p x-show="xai.error" x-text="xai.error" style="color:var(--red);margin:8px 0 0;font-size:12px;"></p>
-            </div>
-          </template>
-
-          <!-- pending — show code -->
-          <template x-if="xai.status === 'pending'">
-            <div>
-              <p class="hint" style="margin:0 0 8px;">A new tab opened. Enter the code below on the xAI page, then come back here.</p>
-              <a :href="xai.verificationUri" target="_blank"
-                 style="display:block;color:var(--accent2);font-size:12px;word-break:break-all;margin-bottom:10px;"
-                 x-text="xai.verificationUri"></a>
-              <div style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:14px;text-align:center;margin-bottom:10px;">
-                <span style="font-family:var(--font-mono);font-size:26px;letter-spacing:5px;color:#c9d1d9;" x-text="xai.userCode"></span>
-              </div>
-              <p class="hint" style="text-align:center;margin:0;">⏳ Waiting for authorisation…</p>
-            </div>
-          </template>
-
-          <!-- authorized -->
-          <template x-if="xai.status === 'authorized'">
-            <div style="text-align:center;padding:6px 0;">
-              <p style="color:var(--green);font-size:13px;margin:0 0 4px;">✓ SuperGrok authorised</p>
-              <p class="hint" style="margin:0;">Gateway is restarting with xAI OAuth. Set model below (e.g. <code>grok-4.3</code>).</p>
-            </div>
-          </template>
-
-          <!-- error / expired -->
-          <template x-if="xai.status === 'error' || xai.status === 'expired'">
-            <div>
-              <p style="color:var(--red);font-size:13px;margin:0 0 8px;" x-text="xai.error || 'Authorisation failed or expired'"></p>
-              <button class="btn primary" style="width:100%;" @click="xai.status='none'; xai.error=''; startXaiOauth()">
-                Try Again
-              </button>
-            </div>
-          </template>
-        </div>
-
-        <!-- Configured LLM Providers -->
-        <template x-if="configuredProviders.length > 0">
-          <div>
-            <div class="section-label" style="margin-top:20px;">
-              Configured Providers
-            </div>
-            <div class="card" style="padding:0 16px;">
-              <template x-for="(cp, idx) in configuredProviders" :key="cp.name">
-                <div :style="idx < configuredProviders.length - 1 ? 'border-bottom:1px solid var(--border);' : ''">
-                  <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 0;">
-                    <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
-                      <div style="display:flex;align-items:center;gap:8px;">
-                        <span style="font-size:13px;color:#c9d1d9;" x-text="cp.name"></span>
-                        <span x-show="cp.isOauth"
-                              style="font-size:10px;font-family:var(--font-mono);background:rgba(98,114,255,.15);color:var(--accent2);padding:2px 6px;border-radius:4px;">
-                          OAuth
-                        </span>
-                        <span x-show="!cp.isOauth && !cp.isCustom && !cp.isBedrock && !cp.isAzure && !cp.isRouter"
-                              style="font-size:10px;font-family:var(--font-mono);background:rgba(63,185,80,.12);color:var(--green);padding:2px 6px;border-radius:4px;">
-                          API key set
-                        </span>
-                        <span x-show="cp.isRouter"
-                              style="font-size:10px;font-family:var(--font-mono);background:rgba(88,166,255,.12);color:var(--accent2);padding:2px 6px;border-radius:4px;">
-                          Router
-                        </span>
-                        <span x-show="cp.isBedrock"
-                              style="font-size:10px;font-family:var(--font-mono);background:rgba(255,153,0,.15);color:#f90;padding:2px 6px;border-radius:4px;">
-                          AWS
-                        </span>
-                        <span x-show="cp.isAzure"
-                              style="font-size:10px;font-family:var(--font-mono);background:rgba(0,120,212,.15);color:#0078d4;padding:2px 6px;border-radius:4px;">
-                          Azure
-                        </span>
-                        <span x-show="cp.isCustom"
-                              style="font-size:10px;font-family:var(--font-mono);background:rgba(210,153,34,.12);color:var(--yellow);padding:2px 6px;border-radius:4px;">
-                          Custom
-                        </span>
-                      </div>
-                      <span x-show="cp.model" x-text="cp.model"
-                            style="font-size:12px;font-family:var(--font-mono);color:var(--text-dim);"></span>
-                    </div>
-                    <button class="btn sm danger" style="flex-shrink:0;margin-left:12px;"
-                            @click="removeProvider(cp.providerKey)">Remove</button>
-                  </div>
+              <template x-for="p in overview.providers" :key="p.id">
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--border);">
+                  <span style="font-size:13px;" x-text="p.name"></span>
+                  <span class="chip" :class="p.current ? 'green' : 'dim'" x-text="p.current ? 'in use' : 'set up'"></span>
                 </div>
               </template>
             </div>
+            <p class="hint">Providers, keys and models are managed in Hermes: <a href="/">Open Hermes</a> → Settings → Providers &amp; Keys.</p>
+
+            <div class="section-label" style="margin-top:18px;">Connections</div>
+            <div class="card" style="padding:0;overflow:hidden;">
+              <template x-for="c in overview.connections" :key="c.id">
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--border);">
+                  <span style="font-size:13px;" x-text="c.name"></span>
+                  <span class="chip" :class="connectionChip(c).cls" x-text="connectionChip(c).text" :title="c.error || ''"></span>
+                </div>
+              </template>
+              <p class="hint" style="padding:9px 14px;margin:0;" x-show="!overview.connections.length">No chat apps connected yet. Telegram, Discord, WhatsApp, Slack and others are set up in Hermes.</p>
+            </div>
+            <p class="hint">Connections are managed in Hermes: <a href="/">Open Hermes</a> → Connections → Messaging.</p>
           </div>
         </template>
 
-        <!-- Messaging Channels -->
-        <div class="section-label">
-          Messaging Channels
-          <span class="req-note">— optional</span>
-        </div>
-        <div class="card" style="padding: 0 16px;">
-
-          <!-- Telegram -->
-          <div class="toggle-row" @click="channelsEnabled.telegram=!channelsEnabled.telegram; if(!channelsEnabled.telegram) clearChannel('telegram')">
-            <input type="checkbox" :checked="channelsEnabled.telegram" @click.stop @change="channelsEnabled.telegram=$event.target.checked; if(!channelsEnabled.telegram) clearChannel('telegram')">
-            <span class="toggle-icon">✈️</span>
-            <span class="toggle-label">Telegram</span>
-          </div>
-          <div class="toggle-body" x-show="channelsEnabled.telegram">
-            <div class="field-grid-2">
-              <div><label class="field-label">Bot Token</label><input type="password" :value="vars.TELEGRAM_BOT_TOKEN||''" @input="vars.TELEGRAM_BOT_TOKEN=$event.target.value" placeholder="From @BotFather"></div>
-              <div><label class="field-label">Allowed User IDs</label><input type="text" :value="vars.TELEGRAM_ALLOWED_USERS||''" @input="vars.TELEGRAM_ALLOWED_USERS=$event.target.value" placeholder="123456,789012"><p class="hint">Use <code>*</code> to allow all users</p></div>
-            </div>
-          </div>
-
-          <!-- Discord -->
-          <div class="toggle-row" @click="channelsEnabled.discord=!channelsEnabled.discord; if(!channelsEnabled.discord) clearChannel('discord')">
-            <input type="checkbox" :checked="channelsEnabled.discord" @click.stop @change="channelsEnabled.discord=$event.target.checked; if(!channelsEnabled.discord) clearChannel('discord')">
-            <span class="toggle-icon">🎮</span>
-            <span class="toggle-label">Discord</span>
-          </div>
-          <div class="toggle-body" x-show="channelsEnabled.discord">
-            <div class="field-grid-2">
-              <div><label class="field-label">Bot Token</label><input type="password" :value="vars.DISCORD_BOT_TOKEN||''" @input="vars.DISCORD_BOT_TOKEN=$event.target.value"></div>
-              <div><label class="field-label">Allowed User IDs</label><input type="text" :value="vars.DISCORD_ALLOWED_USERS||''" @input="vars.DISCORD_ALLOWED_USERS=$event.target.value" placeholder="123456,789012"><p class="hint">Use <code>*</code> to allow all users</p></div>
-            </div>
-          </div>
-
-          <!-- Slack -->
-          <div class="toggle-row" @click="channelsEnabled.slack=!channelsEnabled.slack; if(!channelsEnabled.slack) clearChannel('slack')">
-            <input type="checkbox" :checked="channelsEnabled.slack" @click.stop @change="channelsEnabled.slack=$event.target.checked; if(!channelsEnabled.slack) clearChannel('slack')">
-            <span class="toggle-icon">💼</span>
-            <span class="toggle-label">Slack</span>
-          </div>
-          <div class="toggle-body" x-show="channelsEnabled.slack">
-            <div class="field-grid-2">
-              <div><label class="field-label">Bot Token (xoxb-…)</label><input type="password" :value="vars.SLACK_BOT_TOKEN||''" @input="vars.SLACK_BOT_TOKEN=$event.target.value" placeholder="xoxb-..."></div>
-              <div><label class="field-label">App Token (xapp-…)</label><input type="password" :value="vars.SLACK_APP_TOKEN||''" @input="vars.SLACK_APP_TOKEN=$event.target.value" placeholder="xapp-..."></div>
-            </div>
-          </div>
-
-          <!-- Email -->
-          <div class="toggle-row" @click="channelsEnabled.email=!channelsEnabled.email; if(!channelsEnabled.email) clearChannel('email')">
-            <input type="checkbox" :checked="channelsEnabled.email" @click.stop @change="channelsEnabled.email=$event.target.checked; if(!channelsEnabled.email) clearChannel('email')">
-            <span class="toggle-icon">📧</span>
-            <span class="toggle-label">Email</span>
-          </div>
-          <div class="toggle-body" x-show="channelsEnabled.email">
-            <div class="field-grid-2">
-              <div><label class="field-label">Address</label><input type="text" :value="vars.EMAIL_ADDRESS||''" @input="vars.EMAIL_ADDRESS=$event.target.value" placeholder="hermes@gmail.com"></div>
-              <div><label class="field-label">Password</label><input type="password" :value="vars.EMAIL_PASSWORD||''" @input="vars.EMAIL_PASSWORD=$event.target.value"></div>
-              <div><label class="field-label">IMAP Host</label><input type="text" :value="vars.EMAIL_IMAP_HOST||''" @input="vars.EMAIL_IMAP_HOST=$event.target.value" placeholder="imap.gmail.com"></div>
-              <div><label class="field-label">SMTP Host</label><input type="text" :value="vars.EMAIL_SMTP_HOST||''" @input="vars.EMAIL_SMTP_HOST=$event.target.value" placeholder="smtp.gmail.com"></div>
-            </div>
-          </div>
-
-          <!-- Mattermost -->
-          <div class="toggle-row" @click="channelsEnabled.mattermost=!channelsEnabled.mattermost; if(!channelsEnabled.mattermost) clearChannel('mattermost')">
-            <input type="checkbox" :checked="channelsEnabled.mattermost" @click.stop @change="channelsEnabled.mattermost=$event.target.checked; if(!channelsEnabled.mattermost) clearChannel('mattermost')">
-            <span class="toggle-icon">🔷</span>
-            <span class="toggle-label">Mattermost</span>
-          </div>
-          <div class="toggle-body" x-show="channelsEnabled.mattermost">
-            <div class="field-grid-2">
-              <div><label class="field-label">Server URL</label><input type="text" :value="vars.MATTERMOST_URL||''" @input="vars.MATTERMOST_URL=$event.target.value" placeholder="https://mm.example.com"></div>
-              <div><label class="field-label">Bot Token</label><input type="password" :value="vars.MATTERMOST_TOKEN||''" @input="vars.MATTERMOST_TOKEN=$event.target.value"></div>
-            </div>
-          </div>
-
-          <!-- Matrix -->
-          <div class="toggle-row" @click="channelsEnabled.matrix=!channelsEnabled.matrix; if(!channelsEnabled.matrix) clearChannel('matrix')">
-            <input type="checkbox" :checked="channelsEnabled.matrix" @click.stop @change="channelsEnabled.matrix=$event.target.checked; if(!channelsEnabled.matrix) clearChannel('matrix')">
-            <span class="toggle-icon">🔢</span>
-            <span class="toggle-label">Matrix</span>
-          </div>
-          <div class="toggle-body" x-show="channelsEnabled.matrix">
-            <div class="field-grid-2">
-              <div><label class="field-label">Homeserver URL</label><input type="text" :value="vars.MATRIX_HOMESERVER||''" @input="vars.MATRIX_HOMESERVER=$event.target.value" placeholder="https://matrix.example.org"></div>
-              <div><label class="field-label">Access Token</label><input type="password" :value="vars.MATRIX_ACCESS_TOKEN||''" @input="vars.MATRIX_ACCESS_TOKEN=$event.target.value"></div>
-              <div><label class="field-label">User ID</label><input type="text" :value="vars.MATRIX_USER_ID||''" @input="vars.MATRIX_USER_ID=$event.target.value" placeholder="@hermes:example.org"></div>
-            </div>
-          </div>
-
-          <!-- WhatsApp -->
-          <div class="toggle-row" style="border-bottom:none;" @click="channelsEnabled.whatsapp=!channelsEnabled.whatsapp; vars.WHATSAPP_ENABLED=channelsEnabled.whatsapp?'true':'false'">
-            <input type="checkbox" :checked="channelsEnabled.whatsapp" @click.stop @change="channelsEnabled.whatsapp=$event.target.checked; vars.WHATSAPP_ENABLED=$event.target.checked?'true':'false'">
-            <span class="toggle-icon">💬</span>
-            <span class="toggle-label">WhatsApp</span>
-            <span style="font-size:11px;color:var(--text-dim);margin-left:8px;">pairing via gateway logs on first run</span>
-          </div>
-
-        </div>
-
-        <!-- Gateway options -->
-        <div class="card" style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
-          <input type="checkbox" :checked="vars.GATEWAY_ALLOW_ALL_USERS==='true'" @change="vars.GATEWAY_ALLOW_ALL_USERS=$event.target.checked?'true':'false'">
-          <div>
-            <p style="font-size:13px;font-weight:500;">Allow all users</p>
-            <p class="hint" style="margin-top:2px;">Skip per-platform allowlists — use with caution</p>
-          </div>
-        </div>
-
-        <!-- Tool API Keys -->
-        <div class="section-label">
-          Tool API Keys
-          <span class="req-note">— optional</span>
-        </div>
-        <div class="card" style="padding: 0 16px;">
-          <template x-for="(t, i) in tools" :key="t.key">
-            <div>
-              <div class="toggle-row" :style="i===tools.length-1 && !toolsEnabled[t.key] ? 'border-bottom:none' : ''"
-                   @click="toolsEnabled[t.key]=!toolsEnabled[t.key]; if(!toolsEnabled[t.key]) clearTool(t)">
-                <input type="checkbox" :checked="toolsEnabled[t.key]" @click.stop
-                       @change="toolsEnabled[t.key]=$event.target.checked; if(!toolsEnabled[t.key]) clearTool(t)">
-                <span class="toggle-label" x-text="t.label"></span>
-              </div>
-              <div class="toggle-body" x-show="toolsEnabled[t.key]"
-                   :style="i===tools.length-1 ? 'border-bottom:none' : ''">
-                <div>
-                  <label class="field-label">API Key</label>
-                  <input :type="t.secret?'password':'text'" :value="vars[t.key]||''" @input="vars[t.key]=$event.target.value">
-                </div>
-                <div x-show="t.key==='BROWSERBASE_API_KEY'" class="field-gap">
-                  <label class="field-label">Project ID</label>
-                  <input type="text" :value="vars.BROWSERBASE_PROJECT_ID||''" @input="vars.BROWSERBASE_PROJECT_ID=$event.target.value">
-                </div>
-                <p x-show="t.key==='BROWSERBASE_API_KEY'||t.key==='BROWSER_USE_API_KEY'" class="hint" style="margin-top:8px;">
-                  This image has no local browser, so web browsing stays off until a cloud browser key is saved.
-                </p>
-              </div>
-            </div>
-          </template>
-        </div>
-
       </div>
       <div class="save-bar">
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-dim);cursor:pointer;">
-          <input type="checkbox" x-model="restartOnSave"> Restart gateway after save
-        </label>
-        <div style="display:flex;gap:10px;align-items:center;">
-          <button class="btn"
-                  @click="window.location.href='/?force=1'"
-                  title="Open the native Hermes dashboard — browse all providers, skills, and analytics">
-            Open Dashboard →
-          </button>
-          <button class="btn primary" @click="saveConfig()" :disabled="saving">
-            <span x-show="!saving">Save &amp; Start</span>
-            <span x-show="saving">Saving…</span>
-          </button>
-        </div>
+        <button class="btn" @click="loadOverview(true)" :disabled="overview.loading">Refresh</button>
+        <a class="btn primary" href="/">Open Hermes →</a>
       </div>
     </div>
 
@@ -1678,8 +1294,11 @@
             <div class="stat-value" :class="{yellow: pendingCount>0}" x-text="pendingCount"></div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">Model</div>
-            <div class="stat-value" style="font-size:12px;word-break:break-all;" x-text="vars.LLM_MODEL||'—'"></div>
+            <div class="stat-label">Disk used</div>
+            <div class="stat-value" style="font-size:16px;"
+                 :class="{yellow: diskPercent() >= 80 && diskPercent() < 95, red: diskPercent() >= 95}"
+                 :title="status.disk ? fmtBytes(status.disk.free) + ' free of ' + fmtBytes(status.disk.total) : ''"
+                 x-text="status.disk ? diskPercent() + '%' : '—'"></div>
           </div>
         </div>
 
@@ -1689,7 +1308,6 @@
           <button class="btn"         @click="restartGateway()">↺ Restart</button>
           <button class="btn"         @click="applyDependencies()">Apply dependencies</button>
         </div>
-        <p class="hint" x-show="gw.chat_only" x-cloak>Chat-only helper running (bots off): Hermes started it so dashboard Chat keeps working while the gateway is stopped. Messaging bots and scheduled jobs stay off until you press Start.</p>
         <p class="hint">Apply dependencies restarts the Hermes dashboard and a running gateway after a plugin asks for a restart. A stopped gateway stays stopped; paused bots stay paused. Open chats briefly reconnect.</p>
 
         <div class="card" x-show="status.preparation?.integrations?.length" x-cloak>
@@ -1702,31 +1320,6 @@
             </div>
           </template>
           <p class="hint">These results were recorded during preparation. After changing plugins or dependencies, check their current status in Hermes Dashboard &rarr; Plugins or Memory. Source presence does not verify service access or stored memories; test the integration before relying on backups of external provider files.</p>
-        </div>
-
-        <div class="status-split" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-          <div>
-            <div class="section-label">Providers</div>
-            <div class="card" style="padding:0;overflow:hidden;">
-              <template x-for="(info,name) in status.providers||{}" :key="name">
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--border);">
-                  <span style="font-size:13px;" x-text="name"></span>
-                  <span class="chip" :class="info.configured?'green':'dim'" x-text="info.configured?'✓ set':'—'"></span>
-                </div>
-              </template>
-            </div>
-          </div>
-          <div>
-            <div class="section-label">Channels</div>
-            <div class="card" style="padding:0;overflow:hidden;">
-              <template x-for="(info,name) in status.channels||{}" :key="name">
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--border);">
-                  <span style="font-size:13px;" x-text="name"></span>
-                  <span class="chip" :class="info.configured?'green':'dim'" x-text="info.configured?'✓ set':'—'"></span>
-                </div>
-              </template>
-            </div>
-          </div>
         </div>
 
       </div>
@@ -2011,7 +1604,7 @@
             <span class="guide-num">1</span>
             Choose an LLM Provider
           </div>
-          <p class="hint">For ChatGPT, choose <strong>ChatGPT (OAuth)</strong> on Setup, connect with the displayed one-time code, choose a model and save. For a free API-key option, follow the OpenRouter steps below.</p>
+          <p class="hint">Providers are set up in Hermes itself: open Hermes from the sidebar and use its provider settings. To use ChatGPT, sign in with your ChatGPT account there. For a free API-key option, follow the OpenRouter steps below.</p>
           <ol class="step-list">
             <li>
               Go to <a href="https://openrouter.ai" target="_blank" rel="noopener">openrouter.ai</a> and create a free account.
@@ -2026,12 +1619,10 @@
               <span class="step-note">Browse all available models at <a href="https://openrouter.ai/models" target="_blank" rel="noopener">openrouter.ai/models</a> — filter by "Free" to see no-cost options.</span>
             </li>
             <li>
-              Head over to the <strong>Setup</strong> page (left sidebar), select <strong>OpenRouter</strong> as provider, paste your API key, and enter the model name.
+              <a href="/" style="color:var(--accent2);">Open Hermes</a> from the sidebar, add the key under <strong>OpenRouter</strong> in its provider settings, and choose the model.
               <span class="step-note">
-                Want a different provider (Anthropic, DeepSeek, Groq, Cerebras, Mistral, etc.)? Open the
-                <a href="/?force=1" style="color:var(--accent2);">Hermes Dashboard</a> from the sidebar — the
-                <strong>Keys</strong> tab lists every provider Hermes supports out of the box, plus
-                skills, toolsets, and analytics you can configure from there.
+                Want a different provider (Anthropic, DeepSeek, MiniMax, any OpenAI-compatible endpoint…)?
+                Hermes’ provider settings list every provider it supports.
               </span>
             </li>
           </ol>
@@ -2058,14 +1649,11 @@
               <span class="step-note">Copy this token.</span>
             </li>
             <li>
-              Go to the <strong>Setup</strong> page, enable <strong>Telegram</strong> under Messaging Channels, and paste the Bot Token.
+              <a href="/" style="color:var(--accent2);">Open Hermes</a>, open its <strong>Telegram</strong> connection settings, and paste the Bot Token.
             </li>
             <li>
               For <strong>Allowed User IDs</strong>, if you're just starting out, enter <code>*</code> to allow all users.
               <span class="step-note">You can restrict access later by specifying individual Telegram user IDs.</span>
-            </li>
-            <li>
-              Click <strong>Save & Start</strong> on the bottom right — your Hermes Agent is now live!
             </li>
           </ol>
         </div>
@@ -2098,6 +1686,25 @@
             template-only fixes and improvements on top of it — the Hermes version never changes within a series.
             <strong style="color:var(--text);">Pick the highest number</strong> for the Hermes version you want; each branch stays put once published.
           </div>
+        </div>
+
+        <div class="changelog-entry minor">
+          <div class="changelog-date">December 16, 2026</div>
+          <div class="changelog-meta">
+            <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v1.0.3/2</code></span>
+            <span class="meta-box version"><span class="meta-label">Hermes compatible version</span><code>v1.0.3</code></span>
+          </div>
+          <div class="changelog-group">Improvements</div>
+          <ul class="changelog-list">
+            <li>AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup’s forms did. Setup’s first page became an Overview showing what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.</li>
+            <li>Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.</li>
+            <li>Reset settings sets Hermes’ settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.</li>
+            <li>Status shows how full the volume is.</li>
+          </ul>
+          <div class="changelog-group">Bug fixes</div>
+          <ul class="changelog-list">
+            <li>Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.</li>
+          </ul>
         </div>
 
         <div class="changelog-entry major">
@@ -2614,24 +2221,9 @@
 
 <script>
 function app() {
-  const tools = [
-    { key: 'PARALLEL_API_KEY',       label: 'Parallel (search)',         secret: true  },
-    { key: 'FIRECRAWL_API_KEY',      label: 'Firecrawl (scraping)',       secret: true  },
-    { key: 'KEENABLE_API_KEY',       label: 'Keenable (search)',          secret: true  },
-    { key: 'TAVILY_API_KEY',         label: 'Tavily (search)',            secret: true  },
-    { key: 'PERPLEXITY_API_KEY',     label: 'Perplexity (search)',        secret: true  },
-    { key: 'FAL_KEY',                label: 'FAL (image gen)',            secret: true  },
-    { key: 'BROWSERBASE_API_KEY',    label: 'Browserbase (cloud browser)', secret: true  },
-    { key: 'BROWSER_USE_API_KEY',    label: 'Browser Use (cloud browser)', secret: true  },
-    { key: 'GITHUB_TOKEN',           label: 'GitHub',                     secret: true  },
-    { key: 'VOICE_TOOLS_OPENAI_KEY', label: 'OpenAI Voice (Whisper/TTS)', secret: true  },
-    { key: 'HONCHO_API_KEY',         label: 'Honcho (memory)',            secret: true  },
-  ];
-
   return {
     page: 'setup',
     menuOpen: false,
-    vars: {},
     gw: {},
     status: {},
     // null while the bot is accepting work; {reason, engaged_at} when hermes'
@@ -2653,386 +2245,45 @@ function app() {
     restoreFile: null,
     restoreDragging: false,
     restoreResult: null,
-    saving: false,
-    restartOnSave: true,
-    // True only when the SERVER has a persisted complete config.
-    // Distinct from isSetupDone, which tracks the in-memory form.
-    savedConfigComplete: false,
-    configRevision: '',
-    modelProvider: '',
-    configNeedsLoad: true,
     // Hermes release this image pins, reported by the server (HERMES_REF).
     // Never hardcoded here — it must stay correct when a deployment is pinned
     // to an older release via the Railway variable.
     hermesVersion: '',
 
-    tools,
-
-    providerMap: {
-      'ChatGPT (OAuth)':      { key: null, modelKey: '_MODEL_OPENAI_CODEX', isOauth: 'codex' },
-      // keyPrefix mirrors hermes' KNOWN_PROVIDER_KEY_PREFIXES (hermes_cli/auth.py,
-      // new in v2026.8.27). Hermes SKIPS a key that fails the prefix and only logs
-      // a warning, so without this the bot just never answers. Re-check on a bump —
-      // OpenRouter is the only provider upstream declares a prefix for today.
-      'OpenRouter':           { key: 'OPENROUTER_API_KEY',  modelKey: '_MODEL_OPENROUTER_API_KEY',  placeholder: 'sk-or-...', keyPrefix: 'sk-or-' },
-      'DeepSeek':             { key: 'DEEPSEEK_API_KEY',    modelKey: '_MODEL_DEEPSEEK_API_KEY',    placeholder: 'sk-...'    },
-      'Qwen Cloud':           { key: 'DASHSCOPE_API_KEY',   modelKey: '_MODEL_DASHSCOPE_API_KEY',   placeholder: ''          },
-      'GLM / Z.AI':           { key: 'GLM_API_KEY',         modelKey: '_MODEL_GLM_API_KEY',         placeholder: ''          },
-      'Kimi':                 { key: 'KIMI_API_KEY',         modelKey: '_MODEL_KIMI_API_KEY',        placeholder: ''          },
-      'MiniMax':              { key: 'MINIMAX_API_KEY',      modelKey: '_MODEL_MINIMAX_API_KEY',     placeholder: ''          },
-      // MiniMax's China platform is a separate account and key from the global
-      // one (hermes provider id "minimax-cn"). Listed separately so both can be
-      // configured at the same time and switched between like any other pair.
-      'MiniMax (China)':      { key: 'MINIMAX_CN_API_KEY',   modelKey: '_MODEL_MINIMAX_CN_API_KEY', placeholder: ''          },
-      'HuggingFace':          { key: 'HF_TOKEN',             modelKey: '_MODEL_HF_TOKEN',            placeholder: 'hf_...'   },
-      'NVIDIA NIM':           { key: 'NVIDIA_API_KEY',       modelKey: '_MODEL_NVIDIA_API_KEY',      placeholder: 'nvapi-...' },
-      'NovitaAI':             { key: 'NOVITA_API_KEY',       modelKey: '_MODEL_NOVITA_API_KEY',      placeholder: ''          },
-      'Arcee AI':             { key: 'ARCEEAI_API_KEY',      modelKey: '_MODEL_ARCEEAI_API_KEY',     placeholder: ''          },
-      'Step Plan':            { key: 'STEPFUN_API_KEY',      modelKey: '_MODEL_STEPFUN_API_KEY',     placeholder: ''          },
-      'Google AI Studio':     { key: 'GEMINI_API_KEY',         modelKey: '_MODEL_GEMINI_API_KEY',         placeholder: 'AIza...'   },
-      'Fireworks AI':         { key: 'FIREWORKS_API_KEY',      modelKey: '_MODEL_FIREWORKS_API_KEY',      placeholder: 'fw_...'    },
-      'Atlas Cloud':          { key: 'ATLASCLOUD_API_KEY',     modelKey: '_MODEL_ATLASCLOUD_API_KEY',     placeholder: 'apikey-...', modelPlaceholder: 'e.g. deepseek-ai/deepseek-v4-flash', modelHint: 'Model IDs: GET https://api.atlascloud.ai/v1/models' },
-      'Anthropic (Claude)':   { key: 'ANTHROPIC_API_KEY',      modelKey: '_MODEL_ANTHROPIC_API_KEY',      placeholder: 'sk-ant-...' },
-      'xAI':                  { key: 'XAI_API_KEY',             modelKey: '_MODEL_XAI_API_KEY',             placeholder: 'xai-...', keyLabel: 'xAI API Key' },
-      'AWS Bedrock':          { key: 'AWS_ACCESS_KEY_ID',       modelKey: '_MODEL_AWS_ACCESS_KEY_ID',       placeholder: 'AKIA...', isBedrock: true, keyLabel: 'AWS Access Key ID' },
-      'GMI Cloud':            { key: 'GMI_API_KEY',              modelKey: '_MODEL_GMI_API_KEY',              placeholder: '' },
-      'OpenCode Zen':         { key: 'OPENCODE_ZEN_API_KEY',    modelKey: '_MODEL_OPENCODE_ZEN_API_KEY',    placeholder: '' },
-      'OpenCode Go':          { key: 'OPENCODE_GO_API_KEY',     modelKey: '_MODEL_OPENCODE_GO_API_KEY',     placeholder: '' },
-      'Kilo Code':            { key: 'KILOCODE_API_KEY',         modelKey: '_MODEL_KILOCODE_API_KEY',         placeholder: '' },
-      'Ollama Cloud':         { key: 'OLLAMA_API_KEY',           modelKey: '_MODEL_OLLAMA_API_KEY',           placeholder: '' },
-      'Azure Foundry':        { key: 'AZURE_FOUNDRY_API_KEY',   modelKey: '_MODEL_AZURE_FOUNDRY_API_KEY',   placeholder: '', isAzure: true },
-      '9Router':              {
-        key: 'NINEROUTER_API_KEY', modelKey: '_MODEL_NINEROUTER_API_KEY',
-        baseUrlKey: 'NINEROUTER_BASE_URL', isRouter: true,
-        keyLabel: '9Router Endpoint API Key', placeholder: 'Paste the key from your 9Router dashboard',
-        keyHint: 'Create or copy an endpoint key from the 9Router dashboard.',
-        baseUrlPlaceholder: 'https://your-9router.example.com/v1',
-        baseUrlHint: 'Enter the reachable OpenAI-compatible URL ending in /v1. From Railway, prefer the router service’s private URL instead of localhost. ',
-        modelPlaceholder: 'e.g. cc/claude-sonnet-4-6 or a combo name',
-        modelHint: 'Use an exact model or combo shown by 9Router’s /v1/models endpoint.',
-        docsUrl: 'https://docs.9router.com/',
-      },
-      'OmniRoute':            {
-        key: 'OMNIROUTE_API_KEY', modelKey: '_MODEL_OMNIROUTE_API_KEY',
-        baseUrlKey: 'OMNIROUTE_BASE_URL', isRouter: true, defaultModel: 'auto',
-        keyLabel: 'OmniRoute Endpoint API Key', placeholder: 'Paste the key from Dashboard → Endpoints',
-        keyHint: 'Create or copy an endpoint key from OmniRoute Dashboard → Endpoints.',
-        baseUrlPlaceholder: 'https://your-omniroute.example.com/v1',
-        baseUrlHint: 'Enter the reachable OpenAI-compatible URL ending in /v1. From Railway, prefer the router service’s private URL instead of localhost. ',
-        modelPlaceholder: 'auto (recommended) or an exact model/combo',
-        modelHint: '“auto” uses OmniRoute’s smart routing; you can also enter an exact model or combo.',
-        docsUrl: 'https://github.com/diegosouzapw/OmniRoute#-quick-start',
-      },
-      'Custom Endpoint':      { key: 'CUSTOM_PROVIDER_API_KEY',modelKey: '_MODEL_CUSTOM_PROVIDER_API_KEY',placeholder: '',         isCustom: true },
-      'xAI Grok (SuperGrok)': { key: null,                     modelKey: '_MODEL_XAI_OAUTH',              isOauth: 'xai' },
-    },
-
-    xai: { loading: false, userCode: '', verificationUri: '', status: 'none', error: '' },
-    codex: { connected: false, status: 'not_connected', busy: false, error: '', models: [], confirmedModel: '', modelsLoading: false, modelsError: '', timer: null, sequence: 0 },
-
-    selectedProvider: '',
-
-    channelsEnabled: {
-      telegram: false, discord: false, slack: false,
-      email: false, mattermost: false, matrix: false, whatsapp: false,
-    },
-
-    toolsEnabled: Object.fromEntries(tools.map(t => [t.key, false])),
+    // What Hermes itself reports as set up (read-only: changed in Hermes).
+    overview: { loaded: false, loading: false, available: false, reason: '', model: {}, providers: [], connections: [] },
 
     get pendingCount() { return this.pending.length; },
 
-    get configuredProviders() {
-      const list = [];
-      for (const [name, p] of Object.entries(this.providerMap)) {
-        if (p.isOauth === 'codex') {
-          if (this.codex.connected) list.push({ providerKey: name, name, model: this.codex.confirmedModel || this.vars._MODEL_OPENAI_CODEX || '', isOauth: true });
-        } else if (p.isOauth === 'xai') {
-          if (this.xai.status === 'authorized') {
-            list.push({ providerKey: name, name, model: this.vars['_MODEL_XAI_OAUTH'] || '', isOauth: true });
-          }
-        } else if (p.isCustom && this.vars[p.key]) {
-          const displayName = this.vars.CUSTOM_PROVIDER_NAME || this.vars.CUSTOM_PROVIDER_BASE_URL || 'Custom Endpoint';
-          list.push({ providerKey: name, name: displayName, model: p.modelKey ? (this.vars[p.modelKey] || '') : '', key: p.key, isCustom: true });
-        } else if (p.isRouter && this.vars[p.key] && this.vars[p.baseUrlKey]) {
-          list.push({ providerKey: name, name, model: p.modelKey ? (this.vars[p.modelKey] || '') : '', key: p.key, isRouter: true });
-        } else if (p.isAzure && this.vars[p.key] && this.vars.AZURE_FOUNDRY_BASE_URL) {
-          list.push({ providerKey: name, name, model: p.modelKey ? (this.vars[p.modelKey] || '') : '', key: p.key, isAzure: true });
-        } else if (p.key && !p.isCustom && !p.isAzure && !p.isRouter && this.vars[p.key]) {
-          list.push({ providerKey: name, name, model: p.modelKey ? (this.vars[p.modelKey] || '') : '', key: p.key, modelKey: p.modelKey || null, isBedrock: !!p.isBedrock });
-        }
-      }
-      return list;
+    connectionChip(c) {
+      if (c.error) return { cls: 'red', text: 'needs attention' };
+      if (!c.enabled) return { cls: 'dim', text: 'off' };
+      if (c.state === 'connected' || c.state === 'running') return { cls: 'green', text: 'connected' };
+      return { cls: 'yellow', text: c.state || 'on' };
     },
 
-    get isSetupDone() {
-      return this.savedConfigComplete || (this.configuredProviders.length > 0 && !!this.vars.LLM_MODEL);
+    diskPercent() {
+      const d = this.status.disk;
+      return d && d.total ? Math.round(100 * d.used / d.total) : 0;
     },
 
-    // True once a typed key provably can't work: hermes drops a key failing the
-    // provider's declared prefix and only logs it, so warn here instead.
-    get providerKeyPrefixMismatch() {
-      const p = this.providerMap[this.selectedProvider];
-      if (!p?.keyPrefix || !p.key) return false;
-      const value = (this.vars[p.key] || '').trim();
-      return value.length > 0 && !value.startsWith(p.keyPrefix);
-    },
-
-    onProviderChange() {
-      const p = this.providerMap[this.selectedProvider];
-      if (!p) return;
-      // Load the per-provider stored model so the model field pre-fills.
-      const storedModel = p.modelKey ? this.vars[p.modelKey] : null;
-      if (storedModel) this.vars.LLM_MODEL = storedModel;
-      else if (p.isOauth === 'codex') this.vars.LLM_MODEL = '';
-      else if (p.defaultModel) this.vars.LLM_MODEL = p.defaultModel;
-      else if (p.isRouter) this.vars.LLM_MODEL = '';
-      else if (this.modelProvider === 'openai-codex') this.vars.LLM_MODEL = '';
-      if (p.isOauth === 'codex') {
-        this.loadCodexStatus();
-        if (this.codex.connected) this.loadCodexModels();
-      }
-      // Reset xAI flow state if switching away (unless already fully authorized).
-      if (p.isOauth !== 'xai' && this.xai.status !== 'authorized') {
-        this.xai.status = 'none';
-        this.xai.userCode = '';
-        this.xai.verificationUri = '';
-        this.xai.error = '';
-      }
-    },
-
-    async removeProvider(providerKey) {
-      const p = this.providerMap[providerKey];
-      if (!p) return;
-      if (p.isOauth === 'codex') { await this.disconnectCodex(); return; }
-      if (!confirm(`Remove ${providerKey} provider?`)) return;
-      if (p.isOauth === 'xai') {
-        await fetch('/setup/api/oauth/xai', { method: 'DELETE' });
-        this.xai.status = 'none';
-      }
-      if (p.key)      this.vars[p.key]      = '';
-      if (p.modelKey) this.vars[p.modelKey] = '';
-      if (p.isCustom) {
-        this.vars.CUSTOM_PROVIDER_BASE_URL = '';
-        this.vars.CUSTOM_PROVIDER_NAME     = '';
-      }
-      if (p.isBedrock) {
-        this.vars.AWS_SECRET_ACCESS_KEY = '';
-        this.vars.AWS_DEFAULT_REGION    = '';
-      }
-      if (p.isAzure) {
-        this.vars.AZURE_FOUNDRY_BASE_URL = '';
-      }
-      if (p.isRouter && p.baseUrlKey) {
-        this.vars[p.baseUrlKey] = '';
-      }
-      if (this.selectedProvider === providerKey) this.selectedProvider = '';
+    async loadOverview(refresh = false) {
+      if (this.overview.loading) return;
+      this.overview.loading = true;
       try {
-        const r = await fetch('/setup/api/config', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ vars: { ...this.vars }, _restart: true, _config_revision: this.configRevision }),
-        });
-        if (!r.ok) { const d = await r.json().catch(() => ({})); this.notify(d.error || 'Provider removal failed', false); return; }
-      } catch { this.notify('Provider removal failed. Check your connection and retry.', false); return; }
-      await this.loadConfig();
-      this.notify(`${providerKey} removed`, true);
-    },
-
-    clearChannel(ch) {
-      const keysMap = {
-        telegram:   ['TELEGRAM_BOT_TOKEN','TELEGRAM_ALLOWED_USERS'],
-        discord:    ['DISCORD_BOT_TOKEN','DISCORD_ALLOWED_USERS'],
-        slack:      ['SLACK_BOT_TOKEN','SLACK_APP_TOKEN'],
-        email:      ['EMAIL_ADDRESS','EMAIL_PASSWORD','EMAIL_IMAP_HOST','EMAIL_SMTP_HOST'],
-        mattermost: ['MATTERMOST_URL','MATTERMOST_TOKEN'],
-        matrix:     ['MATRIX_HOMESERVER','MATRIX_ACCESS_TOKEN','MATRIX_USER_ID'],
-        whatsapp:   ['WHATSAPP_ENABLED'],
-      };
-      for (const k of keysMap[ch] || []) this.vars[k] = '';
-    },
-
-    clearTool(t) {
-      this.vars[t.key] = '';
-      if (t.key === 'BROWSERBASE_API_KEY') this.vars.BROWSERBASE_PROJECT_ID = '';
-    },
-
-    async codexRequest(path = '', options = {}) {
-      const r = await fetch('/setup/api/oauth/codex' + path, options);
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        const error = new Error(d.error || 'ChatGPT request failed. Retry the request.');
-        error.status = r.status;
-        throw error;
+        const r = await fetch('/setup/api/hermes/overview' + (refresh ? '?refresh=1' : ''));
+        if (r.ok) this.overview = { ...this.overview, ...(await r.json()), loaded: true };
+      } catch {
+        this.overview = { ...this.overview, loaded: true, available: false, reason: 'Could not reach the admin server.' };
+      } finally {
+        this.overview.loading = false;
       }
-      return d;
-    },
-
-    scheduleCodexPoll() {
-      clearTimeout(this.codex.timer);
-      if (this.codex.status === 'waiting') {
-        this.codex.timer = setTimeout(() => this.loadCodexStatus(), Math.max(3000, (this.codex.poll_interval || 5) * 1000));
-      }
-    },
-
-    async loadCodexStatus() {
-      if (this.codex.busy) return;
-      const sequence = this.codex.sequence;
-      try {
-        const d = await this.codexRequest();
-        if (sequence !== this.codex.sequence) return;
-        this.codex.connected = !!d.connected;
-        this.codex.status = d.status;
-        this.codex.error = d.error || '';
-        if (d.status === 'waiting' && !this.selectedProvider) {
-          this.selectedProvider = 'ChatGPT (OAuth)';
-          this.vars.LLM_MODEL = this.vars._MODEL_OPENAI_CODEX || '';
-        }
-        for (const key of ['user_code', 'verification_url', 'expires_at', 'poll_interval']) this.codex[key] = d[key] || '';
-        if (d.status === 'connected' && this.selectedProvider === 'ChatGPT (OAuth)' && !this.codex.models.length && !this.codex.modelsLoading) {
-          await this.loadCodexModels();
-        }
-      } catch (e) {
-        if (sequence !== this.codex.sequence) return;
-        this.codex.error = e.status === 401 ? 'Your admin session expired. Sign in again to check authorization.' : e.message;
-        if (e.status === 401) { clearTimeout(this.codex.timer); return; }
-      }
-      this.scheduleCodexPoll();
-    },
-
-    async startCodex() {
-      if (this.codex.busy) return;
-      clearTimeout(this.codex.timer);
-      ++this.codex.sequence;
-      this.codex.busy = true;
-      this.codex.error = '';
-      this.codex.models = [];
-      try {
-        const d = await this.codexRequest('/start', {
-          method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({_config_revision: this.configRevision}),
-        });
-        if (d.previous_revision === this.configRevision) this.configRevision = d.config_revision;
-        this.codex.status = d.status;
-        for (const key of ['user_code', 'verification_url', 'expires_at', 'poll_interval']) this.codex[key] = d[key] || '';
-      } catch (e) { this.codex.error = e.message; }
-      finally { this.codex.busy = false; }
-      this.scheduleCodexPoll();
-    },
-
-    async cancelCodex() {
-      if (this.codex.busy) return;
-      ++this.codex.sequence;
-      clearTimeout(this.codex.timer);
-      this.codex.busy = true;
-      try {
-        await this.codexRequest('/cancel', {method: 'POST'});
-        this.codex.status = 'not_connected';
-        this.codex.error = '';
-      } catch (e) {
-        this.codex.error = e.message;
-        this.notify('Cancellation was not confirmed. ' + e.message, false);
-        this.scheduleCodexPoll();
-        return;
-      }
-      finally { this.codex.busy = false; }
-      await this.loadCodexStatus();
-      this.notify(this.codex.connected ? 'Request closed. ChatGPT is connected; use Disconnect to remove saved authorization.' : 'Authorization request closed', true);
-    },
-
-    async disconnectCodex() {
-      if (this.codex.busy || !confirm('Disconnect all saved ChatGPT/Codex accounts for the default profile? Hermes will pause while credentials are removed. Named profiles using these credentials will need to reconnect. Chats, files and other API keys are kept.')) return;
-      ++this.codex.sequence;
-      clearTimeout(this.codex.timer);
-      this.codex.busy = true;
-      this.codex.error = '';
-      try {
-        await this.codexRequest('', {method: 'DELETE'});
-        this.codex.connected = false;
-        this.codex.status = 'not_connected';
-        this.codex.models = [];
-        if (this.selectedProvider === 'ChatGPT (OAuth)') this.selectedProvider = '';
-        await this.loadConfig();
-        await this.loadStatus();
-        this.notify('ChatGPT disconnected', true);
-      } catch (e) { this.codex.error = e.message; this.notify(e.message, false); }
-      finally { this.codex.busy = false; }
-    },
-
-    async confirmCodexModel() {
-      const model = this.vars.LLM_MODEL;
-      if (this.codex.busy || !this.codex.connected || !this.codex.models.includes(model)) return;
-      this.codex.busy = true;
-      this.codex.error = '';
-      try {
-        const r = await fetch('/setup/api/config', {
-          method: 'PUT', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({vars: {LLM_MODEL: model}, _active_oauth_provider: 'openai-codex', _restart: false, _config_revision: this.configRevision}),
-        });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok || d.ok !== true) throw new Error(d.error || 'Could not confirm the model. Retry before starting Hermes.');
-        this.configRevision = d.config_revision;
-        this.savedConfigComplete = !!d.config_complete;
-        this.modelProvider = 'openai-codex';
-        this.codex.confirmedModel = model;
-        this.vars._MODEL_OPENAI_CODEX = model;
-        this.notify('ChatGPT model confirmed. Use Save & Start when ready.', true);
-      } catch (e) { this.codex.error = e.message; this.notify(e.message, false); }
-      finally { this.codex.busy = false; }
-    },
-
-    async loadCodexModels() {
-      if (this.codex.modelsLoading) return;
-      const sequence = this.codex.sequence;
-      this.codex.modelsLoading = true;
-      this.codex.modelsError = '';
-      try {
-        const d = await this.codexRequest('/models');
-        if (sequence !== this.codex.sequence) return;
-        this.codex.models = d.models || [];
-        if (!this.codex.models.length) this.codex.modelsError = 'Hermes returned no models. Reload the list or check your connection in Hermes Dashboard → Keys.';
-      } catch (e) { if (sequence === this.codex.sequence) this.codex.modelsError = e.message; }
-      finally { this.codex.modelsLoading = false; }
-    },
-
-    async copyCodexCode() {
-      try { await navigator.clipboard.writeText(this.codex.user_code || ''); this.notify('Code copied', true); }
-      catch { this.notify('Select the code and copy it manually.', false); }
-    },
-
-    async startXaiOauth() {
-      this.xai.loading = true;
-      this.xai.error = '';
-      try {
-        const r = await fetch('/setup/api/oauth/xai/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: this.vars.LLM_MODEL || 'grok-4.3' }),
-        });
-        const d = await r.json();
-        if (!r.ok) { this.xai.error = d.error || 'Failed to start OAuth'; this.xai.loading = false; return; }
-        this.xai.userCode = d.user_code;
-        this.xai.verificationUri = d.verification_uri;
-        this.xai.status = 'pending';
-        window.open(d.verification_uri, '_blank');
-        const poll = setInterval(async () => {
-          const s = await fetch('/setup/api/oauth/xai/status').then(r2 => r2.json()).catch(() => ({ status: 'pending' }));
-          this.xai.status = s.status;
-          if (s.status === 'authorized') {
-            clearInterval(poll);
-            await this.loadConfig();
-          } else if (s.status === 'error' || s.status === 'expired') {
-            this.xai.error = s.error || 'Authorization failed or expired';
-            clearInterval(poll);
-          }
-        }, 3000);
-      } catch (e) { this.xai.error = 'Network error: ' + e.message; }
-      this.xai.loading = false;
     },
 
     async init() {
       // Swallow drops that miss the drop zone. Without this the browser
-      // navigates away to the dropped file, silently abandoning a half-filled
-      // setup form — and on the Backup page that looks like the restore blew up.
+      // navigates away to the dropped file — on the Backup page that looks
+      // like the restore blew up.
       ['dragover','drop'].forEach(evt =>
         window.addEventListener(evt, e => { e.preventDefault(); }, false));
       // Status polling must start before any initial request can wait on
@@ -3043,96 +2294,19 @@ function app() {
       setInterval(() => {
         if (this.page === 'backup' || this.backupJobs.some(j => j.status === 'running')) this.loadBackupJobs();
       }, 3000);
-      await Promise.all([this.loadStatus(), this.loadLogs(), this.loadPairing(), this.loadSnapshots(), this.loadBackupJobs()]);
-    },
-
-    async loadConfig() {
-      try {
-        const r = await fetch('/setup/api/config');
-        if (r.ok) {
-          const d = await r.json();
-          this.vars = d.vars || {};
-          this.configRevision = d.config_revision;
-          this.modelProvider = d.model_config?.provider || '';
-          this.codex.confirmedModel = this.modelProvider === 'openai-codex' ? d.model_config.model : '';
-          if (d.model_config?.model) this.vars.LLM_MODEL = d.model_config.model;
-          if (d.model_config?.provider === 'openai-codex') this.vars._MODEL_OPENAI_CODEX = d.model_config.model;
-          this.configNeedsLoad = false;
-          // Refresh xAI OAuth status (drives configuredProviders computed getter).
-          const xs = await fetch('/setup/api/oauth/xai/status').then(r2 => r2.json()).catch(() => ({ status: 'none' }));
-          this.xai.status = xs.status;
-          await this.loadCodexStatus();
-          // Detect active channels
-          this.channelsEnabled = {
-            telegram:   !!(this.vars.TELEGRAM_BOT_TOKEN),
-            discord:    !!(this.vars.DISCORD_BOT_TOKEN),
-            slack:      !!(this.vars.SLACK_BOT_TOKEN),
-            email:      !!(this.vars.EMAIL_ADDRESS),
-            mattermost: !!(this.vars.MATTERMOST_URL),
-            matrix:     !!(this.vars.MATRIX_HOMESERVER),
-            whatsapp:   this.vars.WHATSAPP_ENABLED === 'true',
-          };
-          // Detect active tools
-          for (const t of this.tools) {
-            this.toolsEnabled[t.key] = !!(this.vars[t.key]);
-          }
-          // savedConfigComplete: server has at least one provider + model.
-          this.savedConfigComplete = !!d.config_complete;
-        }
-      } catch {}
-    },
-
-    async saveConfig() {
-      this.saving = true;
-      // Sync per-provider model key so the configured list shows the right model.
-      const p = this.selectedProvider ? this.providerMap[this.selectedProvider] : null;
-      if (p?.isOauth === 'codex' && (this.codex.busy || this.codex.status !== 'connected' || !this.codex.models.includes(this.vars.LLM_MODEL))) {
-        this.notify('Complete ChatGPT authorization and choose a listed model before saving.', false);
-        this.saving = false;
-        return;
-      }
-      if (p && this.vars.LLM_MODEL) {
-        if (p.modelKey) this.vars[p.modelKey] = this.vars.LLM_MODEL;
-      }
-      try {
-        const r = await fetch('/setup/api/config', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            vars: { ...this.vars },
-            _restart: this.restartOnSave,
-            // Tells the backend which provider's key/model pair this save
-            // action just edited, so it can pin config.yaml's model.provider
-            // to that exact provider (via hermes' own POST /api/model/set)
-            // instead of leaving it on "auto" — which becomes ambiguous as
-            // soon as a second provider key exists. Empty when the user
-            // saved without touching a provider (e.g. just a channel toggle).
-            _active_provider_key: (p && p.key) ? p.key : '',
-            _active_oauth_provider: p?.isOauth === 'codex' ? 'openai-codex' : '',
-            _config_revision: this.configRevision,
-          }),
-        });
-        if (r.ok) {
-          const d = await r.json().catch(() => ({}));
-          this.notify(d && d.warning ? `Saved, but: ${d.warning}` : 'Saved', !(d && d.warning));
-          this.selectedProvider = '';
-          await this.loadConfig();
-        } else { const e = await r.json().catch(()=>{}); this.notify(e?.error||'Save failed', false); }
-      } catch(e) { this.notify('Save failed: '+e.message, false); }
-      this.saving = false;
+      await Promise.all([this.loadStatus(), this.loadLogs(), this.loadPairing(), this.loadSnapshots(), this.loadBackupJobs(), this.loadOverview()]);
     },
 
     async resetConfig() {
-      if (!confirm('Reset all configuration? This will stop the gateway and clear all saved settings.')) return;
-      const r = await fetch('/setup/api/config/reset', { method: 'POST' });
-      if (r.ok) {
-        await this.loadConfig();
-        this.selectedProvider = '';
-        this.page = 'setup';
-        this.notify('Config reset', true);
-      } else {
-        this.notify('Reset failed', false);
-      }
+      if (!confirm('Reset Hermes settings?\n\nHermes is stopped, its settings, AI provider keys and sign-ins are set aside (kept on the volume, not deleted), and Hermes starts again from its defaults. Chats, memory and skills are kept.\n\nUse this only when a setting stops Hermes from starting; restoring a backup is the gentler fix.')) return;
+      try {
+        const r = await fetch('/setup/api/config/reset', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok) this.notify('Settings reset. The previous settings are kept in ' + (d.kept_in || 'backups/'), true);
+        else this.notify(d.error || 'Reset failed', false);
+      } catch { this.notify('Could not confirm the reset. Refresh before retrying.', false); }
+      await Promise.all([this.loadStatus(), this.loadOverview(true)]);
+      this.page = 'setup';
     },
 
     async loadStatus() {
@@ -3140,12 +2314,11 @@ function app() {
         const r = await fetch('/setup/api/status');
         if (r.ok) {
           const d = await r.json();
-          const becameReady = d.preparation?.state === 'ready' && this.status.preparation?.state !== 'ready';
-          if (becameReady) this.configNeedsLoad = true;
+          const cameUp = d.gateway?.state === 'running' && this.gw.state !== 'running';
           this.status = d; this.gw = d.gateway||{};
           this.paused = d.paused || null;
           if (d.hermes_version) this.hermesVersion = d.hermes_version;
-          if (d.preparation?.state === 'ready' && this.configNeedsLoad) await this.loadConfig();
+          if (cameUp && this.page === 'setup') this.loadOverview(true);
         }
       } catch {}
     },
@@ -3347,7 +2520,7 @@ function app() {
             : { ok: true, msg: result });
           this.restoreFile = null;
           if (this.$refs.restoreInput) this.$refs.restoreInput.value = '';
-          await Promise.all([this.loadConfig(), this.loadStatus(), this.loadSnapshots()]);
+          await Promise.all([this.loadOverview(true), this.loadStatus(), this.loadSnapshots()]);
         } else {
           this.notify(d.error || 'Restore failed', false);
           this.setRestoreResult({ ok: false, msg: d.error || 'Restore failed' });

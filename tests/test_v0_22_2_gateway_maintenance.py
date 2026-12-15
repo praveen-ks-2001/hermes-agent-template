@@ -17,10 +17,17 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from test_v2026_9_24_config_safety import ConfigSafetyFixture
+from server_fixture import ServerFixture
 
 
-class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+
+def as_request(get):
+    """Adapt a get(url, **kwargs) fake to the client.request(method, url, **kwargs) hermes_api() uses."""
+    async def request(method, url, **kwargs):
+        return await get(url, **kwargs)
+    return request
+
+class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
         self.real_guard = self.server.guard
@@ -48,7 +55,7 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
             self.assertEqual(kwargs["headers"][self.server._SESSION_TOKEN_HEADER], "synthetic-token")
             return httpx.Response(200, json={"name": name, "running": name == "gateway-restart", "pid": 77})
 
-        self.server.get_http_client = Mock(return_value=SimpleNamespace(get=AsyncMock(side_effect=get)))
+        self.server.get_http_client = Mock(return_value=SimpleNamespace(request=AsyncMock(side_effect=as_request(get))))
         self.assertEqual(await self.server._native_gateway_action_busy(99), "gateway-restart")
         self.assertIsNone(await self.server._native_gateway_action_busy(77))
 
@@ -59,7 +66,7 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
         self.server._verified_root_gateway_pid = Mock(return_value=None)
         self.server.dash.proc = SimpleNamespace(returncode=None)
         self.server._get_hermes_session_token = AsyncMock(return_value="")
-        client = SimpleNamespace(get=AsyncMock(return_value=httpx.Response(200, json={"name": "gateway-start", "running": "false"})))
+        client = SimpleNamespace(request=AsyncMock(return_value=httpx.Response(200, json={"name": "gateway-start", "running": "false"})))
         self.server.get_http_client = Mock(return_value=client)
         _, response = await self.server._gateway_maintenance_check()
         self.assertEqual(response.status_code, 503)
@@ -82,7 +89,7 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
                 return httpx.Response(401)
             return httpx.Response(200, json={"name": name, "running": False, "pid": None})
 
-        self.server.get_http_client = Mock(return_value=SimpleNamespace(get=AsyncMock(side_effect=get)))
+        self.server.get_http_client = Mock(return_value=SimpleNamespace(request=AsyncMock(side_effect=as_request(get))))
         self.assertIsNone(await self.server._native_gateway_action_busy(None))
         self.server.hermes_session.refresh.assert_awaited_once_with(0)
         self.assertEqual(calls[1]["cookie"], "HermesSession=synthetic")
@@ -125,12 +132,11 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
         self.server._stop_gateway_for_maintenance = AsyncMock(side_effect=lambda **_: events.append("gateway-stop"))
         self.server.dash.start = AsyncMock(side_effect=lambda: events.append("dashboard-start"))
         self.server.gw.start = AsyncMock(side_effect=lambda **_: events.append("gateway-start"))
-        with patch.object(self.server, "is_config_complete", return_value=True):
-            response = await self.server.api_dependencies_apply(object())
+        response = await self.server.api_dependencies_apply(object())
         self.assertEqual(response.status_code, 200)
         # v1.0.x: the gateway starts first so the dashboard's Chat relay attaches to it (_start_children).
         self.assertEqual(events, ["dashboard-stop", "gateway-stop", "gateway-start", "dashboard-start"])
-        self.server.gw.start.assert_awaited_once_with(write_config=False)
+        self.server.gw.start.assert_awaited_once_with()
         self.assertEqual({path: path.read_bytes() for path in before}, before)
 
     async def test_busy_native_restart_refuses_apply_before_stopping_children(self):
@@ -257,7 +263,6 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
             "  base_url: https://synthetic.example.invalid/v1\n  api_key: synthetic-key\n"
         )
         self.server.ENV_FILE.write_text("")
-        self.assertFalse(self.server.is_config_complete())
         self.server._gateway_maintenance_check = AsyncMock(return_value=(77, None))
         self.server.dash.stop = AsyncMock(return_value=True)
         self.server.dash.start = AsyncMock(return_value=True)
@@ -265,7 +270,7 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
         self.server.gw.start = AsyncMock(return_value=True)
         response = await self.server.api_dependencies_apply(object())
         self.assertEqual(response.status_code, 200)
-        self.server.gw.start.assert_awaited_once_with(write_config=False)
+        self.server.gw.start.assert_awaited_once_with()
 
     async def test_dashboard_restart_keeps_native_action_registry_when_busy(self):
         self.server._gateway_maintenance_check = AsyncMock(return_value=(77, JSONResponse({"error": "pending restart"}, status_code=409)))
@@ -293,7 +298,7 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
             name = url.split("/actions/", 1)[1].split("/", 1)[0]
             return httpx.Response(200, json={"name": name, "running": False, "pid": None})
 
-        client = SimpleNamespace(get=AsyncMock(side_effect=get))
+        client = SimpleNamespace(request=AsyncMock(side_effect=as_request(get)))
         self.server.get_http_client = Mock(return_value=client)
 
         async def cli(*args, **kwargs):
@@ -313,7 +318,7 @@ class GatewayMaintenanceTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestC
         self.assertEqual(self.server._restore_state()["snapshot"], original)
         self.assertTrue(self.server.preparation["requires_restore"])
         self.assertIsNone(self.server._preparation_task)
-        self.assertEqual(client.get.await_count, 4)  # No lost registry is queried during recovery.
+        self.assertEqual(client.request.await_count, 4)  # No lost registry is queried during recovery.
 
     async def test_controlled_dashboard_stop_is_not_authority_for_a_new_gateway(self):
         self.server.dash.proc = SimpleNamespace(returncode=0)

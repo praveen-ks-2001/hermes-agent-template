@@ -146,7 +146,7 @@ class GatewayExitTests(unittest.IsolatedAsyncioTestCase):
 
                 with patch.object(self.server, "build_hermes_env", return_value={}), \
                      patch.object(self.server, "read_env", return_value={}), \
-                     patch.object(self.server, "write_config_yaml"), \
+                     patch.object(self.server, "apply_template_config"), \
                      patch.object(self.server.asyncio, "create_subprocess_exec", delayed_spawn):
                     restart = asyncio.create_task(gateway.restart())
                     await asyncio.wait_for(spawn_entered.wait(), timeout=1)
