@@ -125,16 +125,6 @@ class EnvironmentTests(UpgradeServerMixin, unittest.TestCase):
         env = self.server.build_hermes_env()
         self.assertEqual(env["TMPDIR"], "/operator/temp")
 
-    def test_dashboard_session_token_survives_in_container_respawns(self):
-        first = self.server.build_dashboard_env()
-        second = self.server.build_dashboard_env()
-        self.assertTrue(first["HERMES_DASHBOARD_SESSION_TOKEN"])
-        self.assertEqual(
-            first["HERMES_DASHBOARD_SESSION_TOKEN"],
-            second["HERMES_DASHBOARD_SESSION_TOKEN"],
-        )
-        self.assertNotIn("HERMES_DASHBOARD_SESSION_TOKEN", self.server.build_hermes_env())
-
     def test_untrusted_persisted_dashboard_session_token_is_sanitized(self):
         self.server.ENV_FILE.write_text(
             "HERMES_DASHBOARD_SESSION_TOKEN=stale-or-injected\nKEEP_ME=yes\n",
@@ -145,41 +135,6 @@ class EnvironmentTests(UpgradeServerMixin, unittest.TestCase):
         self.assertNotIn("HERMES_DASHBOARD_SESSION_TOKEN", persisted)
         self.assertEqual(persisted["KEEP_ME"], "yes")
 
-
-class DashboardLifecycleTests(UpgradeServerMixin, unittest.IsolatedAsyncioTestCase):
-    async def test_dashboard_stop_uses_v2026_9_21_safe_grace(self):
-        seen: dict[str, float] = {}
-
-        class FakeProcess:
-            returncode = None
-
-            def __init__(self):
-                self.terminated = False
-                self.killed = False
-
-            def terminate(self):
-                self.terminated = True
-
-            def kill(self):
-                self.killed = True
-
-            async def wait(self):
-                self.returncode = 0
-                return 0
-
-        async def wait_for(awaitable, timeout):
-            seen["timeout"] = timeout
-            return await awaitable
-
-        dashboard = self.server.Dashboard()
-        process = FakeProcess()
-        dashboard.proc = process
-        with patch.object(self.server.asyncio, "wait_for", wait_for):
-            await dashboard.stop()
-
-        self.assertTrue(process.terminated)
-        self.assertFalse(process.killed)
-        self.assertGreaterEqual(seen["timeout"], 10)
 
 
 class WebSocketLifecycleTests(UpgradeServerMixin, unittest.TestCase):
@@ -308,13 +263,11 @@ class BackupEndpointTests(UpgradeServerMixin, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_hermes_cli = run_hermes
         self.server.gw.stop = AsyncMock(side_effect=AssertionError("gateway must stay up"))
-        self.server.dash.stop = AsyncMock(side_effect=AssertionError("dashboard must stay up"))
 
         response = await self.server.api_backup_restore(Request())
         self.assertEqual(response.status_code, 500)
         self.assertIn("restore aborted", json.loads(response.body)["error"].lower())
         self.server.gw.stop.assert_not_awaited()
-        self.server.dash.stop.assert_not_awaited()
 
 
 

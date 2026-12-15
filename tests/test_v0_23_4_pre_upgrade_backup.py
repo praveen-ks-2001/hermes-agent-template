@@ -259,7 +259,6 @@ class ServerIntegrationTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_pre_upgrade_backup = backup_step
         self.server._prepare_hermes = prepare
-        self.server.dash.start = AsyncMock(return_value=True)
         self.server.gw.start = AsyncMock(return_value=True)
         await self.server._initialize_hermes()
         self.assertEqual(order, ["backup", "prepare:startup"])
@@ -275,7 +274,6 @@ class ServerIntegrationTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_pre_upgrade_backup = AsyncMock()
         self.server._prepare_hermes = prepare
-        self.server.dash.start = AsyncMock(return_value=True)
         self.server.gw.start = AsyncMock(return_value=True)
         await self.server._initialize_hermes()
         self.assertNotIn("HERMES_CONFIG_BACKEND", seen[0])

@@ -31,7 +31,6 @@ TEMPLATE_IMPORTS = (
     ("gateway.config", ("PlatformConfig",)),
     ("gateway.config_loader", ("merge_platform_sections",)),
     ("gateway.pairing", ("_dir_lock_holder", "_matching_ids", "_user_ids_match")),
-    ("gateway.run_sessions_only", ("running_gateway_is_sessions_only",)),
     ("gateway.status", ("get_running_pid", "get_running_pid_identity_strict")),
     ("hermes_cli", ("left_core_migration", "memory_provider_migration")),
     # List the functions prepare_hermes CALLS, not only their module: v1.0.x
@@ -143,8 +142,6 @@ def frontends() -> None:
     from pm import ensure, installed_package
     from pm.packages import pnpm_env
 
-    run(ENVIRONMENT / "bin/python", "-I", SOURCE / "scripts/generate_icons.py",
-        "--source", SOURCE, "--out", "/tmp/hermes-icons")
     # v0.23.4 moved the workspaces from npm to pnpm: node-deps.mjs refuses with
     # "pnpm is required on PATH". Like the official image, pnpm is a build-only
     # tool here; its store goes under /root/.hermes/cache/pnpm (pnpm_env), which
@@ -152,15 +149,13 @@ def frontends() -> None:
     ensure("pnpm", explicit=True)
     pnpm_dir = installed_package("pnpm").binary.parent
     env = pnpm_env({**os.environ, "PATH": f"{pnpm_dir}{os.pathsep}{os.environ['PATH']}"})
-    run("node", "scripts/build/node-deps.mjs", "--source", SOURCE,
-        "--workspace", "ui-tui", "--workspace", "web", env=env)
+    run("node", "scripts/build/node-deps.mjs", "--source", SOURCE, "--workspace", "ui-tui", env=env)
     run("node", "scripts/build/tui.mjs", "--source", SOURCE, "--out", "/tmp/hermes-products/tui", env=env)
-    run("node", "scripts/build/web.mjs", "--source", SOURCE,
-        "--icons", "/tmp/hermes-icons", "--out", "/tmp/hermes-products/web", env=env)
     shutil.copytree("/tmp/hermes-products/tui", PAYLOAD / "ui-tui")
-    shutil.copytree("/tmp/hermes-products/web", SOURCE / "hermes_cli/web_dist", dirs_exist_ok=True)
-    # The Webapp (Hermes Desktop in a browser, served by the gateway) replaces
-    # the deprecated dashboard. Upstream's own image recipe: install the Desktop
+    # The Webapp (Hermes Desktop in a browser, served by the gateway) is the
+    # template's Hermes UI since v1.0.3/2; the deprecated dashboard's `web`
+    # bundle (and the icons only it used) is no longer built, and nothing here
+    # runs `hermes dashboard`. Upstream's own image recipe: install the Desktop
     # workspace's dependencies, then build. Both run in a private workspace
     # under .build/, and the bundle lands in apps/desktop/dist-webapp, which
     # assemble() registers as the "webapp" product. HERMES_WEBAPP_DIST
@@ -195,7 +190,6 @@ def frontends() -> None:
     (SOURCE / "node_modules/.bin").mkdir()
     (SOURCE / "node_modules/.bin/tsc").symlink_to("../typescript/bin/tsc")
     shutil.rmtree("/tmp/hermes-products")
-    shutil.rmtree("/tmp/hermes-icons")
 
 
 def assemble() -> None:
@@ -211,8 +205,7 @@ def assemble() -> None:
         site_packages=next(ENVIRONMENT.glob("lib/python*/site-packages")),
         environment=ENVIRONMENT, tools=PAYLOAD / "tools", pm_runtime=PAYLOAD / "pm-runtime",
         resources={name: SOURCE / name for name in RESOURCE_ENV},
-        frontends={"tui": PAYLOAD / "ui-tui", "web": SOURCE / "hermes_cli/web_dist",
-                   "webapp": SOURCE / "apps/desktop/dist-webapp"},
+        frontends={"tui": PAYLOAD / "ui-tui", "webapp": SOURCE / "apps/desktop/dist-webapp"},
         stamp=SOURCE / "install-stamp.json",
     ), PAYLOAD)
     # The generic assembler's inline bootstrap is not recognized by this

@@ -14,11 +14,18 @@ release.
 ## release/v1.0.3/2 — December 16, 2026
 **Hermes v1.0.3 · minor**
 
+### Changes to support upstream updates
+- Hermes is retiring its dashboard. Its new app, the Webapp (Hermes Desktop in your browser), now opens at your app's address instead, behind the same sign-in. Chats, settings and other data carry over unchanged.
+- The Webapp runs inside the same Hermes program as your bots, so Stop on the admin page now turns all of Hermes off, including its pages; the admin page stays up to start it again. Apply dependencies is gone: Restart does the same.
+- Kanban is part of the Webapp but starts switched off: turn it on in Hermes Market → Plugins (once per browser). Existing boards and cards are kept. The dashboard's Achievements page has no Webapp equivalent.
+- WhatsApp now pairs from Hermes' terminal (top-right ⌄ menu → Terminal, run `hermes whatsapp`). Its helper is pre-installed, so pairing, and the first connection after a redeploy, no longer wait minutes for a download.
+
 ### Improvements
 - AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup's forms did. Setup's first page became an Overview showing what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.
 - Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.
 - Reset settings sets Hermes' settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.
 - Status shows how full the volume is.
+- Large downloads from Hermes (exports, files) stream through instead of being held in memory first.
 
 ### Bug fixes
 - Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.

@@ -327,7 +327,6 @@ class BackupEndpointTests(HomeFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_hermes_cli = backup
         self.server.gw.stop = AsyncMock(side_effect=AssertionError("gateway must stay up"))
-        self.server.dash.stop = AsyncMock(side_effect=AssertionError("dashboard must stay up"))
         self.server.BACKUP_DIR = self.home / "backups"
 
         with patch.object(self.server.os, "walk", side_effect=OSError("permission denied")):
@@ -336,4 +335,3 @@ class BackupEndpointTests(HomeFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 500)
         self.assertIn("could not inspect live databases", json.loads(response.body)["error"])
         self.server.gw.stop.assert_not_awaited()
-        self.server.dash.stop.assert_not_awaited()

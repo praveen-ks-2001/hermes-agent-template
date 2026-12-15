@@ -26,53 +26,11 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.server.guard = lambda _: None
         self.server._verified_root_gateway_pid = Mock(return_value=None)
 
-    async def test_dependency_apply_preserves_stopped_gateway_and_configuration(self):
-        config = self.home / "config.yaml"
-        config.write_text("model: {default: synthetic}\n")
-        self.server.ENV_FILE.write_text("MINIMAX_API_KEY=synthetic\nLLM_MODEL=synthetic\n")
-        self.server.ESTOP_FILE.write_text("paused")
-        before = {p: p.read_bytes() for p in (config, self.server.ENV_FILE, self.server.ESTOP_FILE)}
-        self.server.gw.stop = AsyncMock()
-        self.server.gw.start = AsyncMock()
-        self.server.dash.stop = AsyncMock()
-        self.server.dash.start = AsyncMock()
-        self.assertEqual((await self.server.api_dependencies_apply(object())).status_code, 200)
-        self.server.gw.start.assert_not_awaited()
-        self.server.dash.stop.assert_awaited_once()
-        self.server.dash.start.assert_awaited_once()
-        self.assertEqual({p: p.read_bytes() for p in before}, before)
-
-    async def test_dependency_apply_running_gateway_does_not_rewrite_config(self):
-        self.server.gw.state = "running"
-        self.server.gw.proc = SimpleNamespace(returncode=None)
-        self.server.gw.stop = AsyncMock()
-        self.server.gw.start = AsyncMock()
-        self.server.dash.stop = AsyncMock()
-        self.server.dash.start = AsyncMock()
-        await self.server.api_dependencies_apply(object())
-        self.server.gw.start.assert_awaited_once_with()
-
-    async def test_reload_waits_for_config_lifecycle_and_refuses_active_backup(self):
-        self.server.gw.stop = AsyncMock()
-        self.server.dash.stop = AsyncMock()
-        self.server.dash.start = AsyncMock()
-        async with self.server.lifecycle_lock:
-            action = asyncio.create_task(self.server.api_dependencies_apply(object()))
-            await asyncio.sleep(0)
-            self.server.gw.stop.assert_not_awaited()
-        await action
-        self.server.gw.stop.assert_awaited_once()
-        async with self.server.backup_lock:
-            response = await self.server.api_dependencies_apply(object())
-        self.assertEqual(response.status_code, 409)
-
     async def test_failed_preparation_keeps_both_children_stopped(self):
         self.server._prepare_hermes = AsyncMock(return_value=False)
-        self.server.dash.start = AsyncMock()
         self.server.gw.start = AsyncMock()
         await self.server._initialize_hermes("restore")
         self.server._prepare_hermes.assert_awaited_once_with("restore")
-        self.server.dash.start.assert_not_awaited()
         self.server.gw.start.assert_not_awaited()
 
     async def test_restore_returns_pending_and_prepares_before_restarting(self):
@@ -93,9 +51,7 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_hermes_cli = cli
         self.server.gw.stop = AsyncMock()
-        self.server.dash.stop = AsyncMock()
         self.server._prepare_hermes = AsyncMock(return_value=False)
-        self.server.dash.start = AsyncMock()
         self.server.gw.start = AsyncMock()
         response = await self.server.api_backup_restore(Restore())
         self.assertEqual(response.status_code, 200)
@@ -103,7 +59,6 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server.preparation["state"], "running")
         await self.server._preparation_task
         self.server._prepare_hermes.assert_awaited_once_with("restore")
-        self.server.dash.start.assert_not_awaited()
         self.server.gw.start.assert_not_awaited()
         self.assertEqual(len(list(self.server.BACKUP_DIR.glob("pre-restore-*.zip"))), 1)
 
@@ -132,7 +87,6 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_safety_backup_progress_is_visible_and_failure_restores_prior_state(self):
         self.server.gw.stop = AsyncMock()
-        self.server.dash.stop = AsyncMock()
 
         async def fail_backup(*args, **kwargs):
             self.assertEqual(args[0], "backup")
@@ -159,7 +113,6 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 500)
             self.assertEqual(self.server.preparation, before)
         self.server.gw.stop.assert_not_awaited()
-        self.server.dash.stop.assert_not_awaited()
 
     async def test_queued_start_cannot_bypass_restored_state_preparation(self):
         request = Request({"type": "http", "method": "POST", "path": "/setup/api/gateway/start", "headers": []})
@@ -207,14 +160,12 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         response = await self.server.api_preparation_retry(object())
         self.assertEqual(response.status_code, 409)
 
-    async def test_initializer_reports_dashboard_spawn_failure(self):
+    async def test_initializer_reports_hermes_spawn_failure(self):
         self.server._prepare_hermes = AsyncMock(return_value=True)
-        self.server.dash.start = AsyncMock(return_value=False)
-        self.server.gw.start = AsyncMock(return_value=True)
+        self.server.gw.start = AsyncMock(return_value=False)
         await self.server._initialize_hermes()
         self.assertEqual(self.server.preparation["state"], "failed")
-        # Hermes runs without a provider now, so the gateway is always attempted first.
-        self.server.gw.start.assert_awaited_once()
+        self.assertIn("Hermes could not start", self.server.preparation["message"])
 
     async def test_interrupted_import_gate_survives_fresh_server_import(self):
         import importlib.util
@@ -224,13 +175,11 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         fresh = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fresh)
         fresh._prepare_hermes = AsyncMock()
-        fresh.dash.start = AsyncMock()
         fresh.gw.start = AsyncMock()
         await fresh._initialize_hermes()
         self.assertTrue(fresh.preparation["requires_restore"])
         self.assertEqual(fresh.preparation["state"], "failed")
         fresh._prepare_hermes.assert_not_awaited()
-        fresh.dash.start.assert_not_awaited()
         fresh.gw.start.assert_not_awaited()
 
     async def test_successful_import_marker_resumes_migration_before_children(self):
@@ -241,8 +190,7 @@ class UpgradeTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         async def start():
             self.assertIsNone(self.server._restore_state())
 
-        self.server.dash.start = start
-        self.server.gw.start = AsyncMock(return_value=True)
+        self.server.gw.start = AsyncMock(side_effect=start)
         await self.server._initialize_hermes()
         self.server._prepare_hermes.assert_awaited_once_with("restore")
         self.assertIsNone(self.server._restore_state())

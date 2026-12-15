@@ -47,12 +47,10 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                 self.server._verified_root_gateway_pid()
 
     async def test_native_action_status_authenticates_and_distinguishes_gateway_from_restarter(self):
-        self.server.dash.proc = SimpleNamespace(returncode=None)
-        self.server._get_hermes_session_token = AsyncMock(return_value="synthetic-token")
-
         async def get(url, **kwargs):
             name = url.split("/actions/", 1)[1].split("/", 1)[0]
-            self.assertEqual(kwargs["headers"][self.server._SESSION_TOKEN_HEADER], "synthetic-token")
+            self.assertTrue(url.startswith(self.server.HERMES_WEBAPP_URL))
+            self.assertEqual(kwargs["headers"]["x-forwarded-proto"], "https")
             return httpx.Response(200, json={"name": name, "running": name == "gateway-restart", "pid": 77})
 
         self.server.get_http_client = Mock(return_value=SimpleNamespace(request=AsyncMock(side_effect=as_request(get))))
@@ -63,20 +61,21 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.server._verified_root_gateway_pid = Mock(side_effect=RuntimeError("ambiguous held lock"))
         _, response = await self.server._gateway_maintenance_check()
         self.assertEqual(response.status_code, 503)
-        self.server._verified_root_gateway_pid = Mock(return_value=None)
-        self.server.dash.proc = SimpleNamespace(returncode=None)
-        self.server._get_hermes_session_token = AsyncMock(return_value="")
+        self.server._verified_root_gateway_pid = Mock(return_value=77)
         client = SimpleNamespace(request=AsyncMock(return_value=httpx.Response(200, json={"name": "gateway-start", "running": "false"})))
         self.server.get_http_client = Mock(return_value=client)
         _, response = await self.server._gateway_maintenance_check()
         self.assertEqual(response.status_code, 503)
-        self.server.dash.proc = SimpleNamespace(returncode=1)
-        _, response = await self.server._gateway_maintenance_check()
-        self.assertEqual(response.status_code, 503)
+        # A gateway that is not answering holds no native action registry to consult.
+        client.request = AsyncMock(side_effect=httpx.ConnectError("not answering"))
+        pid, response = await self.server._gateway_maintenance_check()
+        self.assertEqual((pid, response), (77, None))
+        # No gateway, nothing to ask.
+        self.server._verified_root_gateway_pid = Mock(return_value=None)
+        client.request = AsyncMock(side_effect=AssertionError("must not be asked"))
+        self.assertEqual(await self.server._gateway_maintenance_check(), (None, None))
 
     async def test_native_action_status_refreshes_expired_dashboard_session(self):
-        self.server.dash.proc = SimpleNamespace(returncode=None)
-        self.server._get_hermes_session_token = AsyncMock(return_value="")
         self.server.hermes_session.snapshot = Mock(side_effect=[(0, {}), (1, {"HermesSession": "synthetic"}),
                                                               (1, {}), (1, {}), (1, {})])
         self.server.hermes_session.refresh = AsyncMock(return_value=True)
@@ -90,7 +89,7 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"name": name, "running": False, "pid": None})
 
         self.server.get_http_client = Mock(return_value=SimpleNamespace(request=AsyncMock(side_effect=as_request(get))))
-        self.assertIsNone(await self.server._native_gateway_action_busy(None))
+        self.assertIsNone(await self.server._native_gateway_action_busy(77))
         self.server.hermes_session.refresh.assert_awaited_once_with(0)
         self.assertEqual(calls[1]["cookie"], "HermesSession=synthetic")
 
@@ -120,52 +119,23 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             await self.server._stop_gateway_for_maintenance()
         self.server._run_hermes_cli.assert_not_awaited()
 
-    async def test_apply_reloads_detached_gateway_without_writing_config_or_estop(self):
-        config = self.home / "config.yaml"
-        config.write_text("model: {default: synthetic}\n")
-        self.server.ENV_FILE.write_text("MINIMAX_API_KEY=synthetic\n")
-        self.server.ESTOP_FILE.write_text("paused")
-        before = {path: path.read_bytes() for path in (config, self.server.ENV_FILE, self.server.ESTOP_FILE)}
-        events = []
-        self.server._gateway_maintenance_check = AsyncMock(return_value=(77, None))
-        self.server.dash.stop = AsyncMock(side_effect=lambda: events.append("dashboard-stop"))
-        self.server._stop_gateway_for_maintenance = AsyncMock(side_effect=lambda **_: events.append("gateway-stop"))
-        self.server.dash.start = AsyncMock(side_effect=lambda: events.append("dashboard-start"))
-        self.server.gw.start = AsyncMock(side_effect=lambda **_: events.append("gateway-start"))
-        response = await self.server.api_dependencies_apply(object())
-        self.assertEqual(response.status_code, 200)
-        # v1.0.x: the gateway starts first so the dashboard's Chat relay attaches to it (_start_children).
-        self.assertEqual(events, ["dashboard-stop", "gateway-stop", "gateway-start", "dashboard-start"])
-        self.server.gw.start.assert_awaited_once_with()
-        self.assertEqual({path: path.read_bytes() for path in before}, before)
-
-    async def test_busy_native_restart_refuses_apply_before_stopping_children(self):
-        self.server._verified_root_gateway_pid = Mock(return_value=77)
-        self.server._native_gateway_action_busy = AsyncMock(return_value="gateway-restart")
-        self.server.dash.stop = AsyncMock()
-        self.server.gw.stop = AsyncMock()
-        response = await self.server.api_dependencies_apply(object())
-        self.assertEqual(response.status_code, 409)
-        self.server.dash.stop.assert_not_awaited()
-        self.server.gw.stop.assert_not_awaited()
-
     async def test_native_gateway_proxy_rechecks_guard_after_waiting_for_maintenance(self):
         request = Request({"type": "http", "method": "POST", "path": "/api/gateway/restart", "headers": []})
         self.server.guard = self.real_guard
-        self.server._proxy_to_dashboard = AsyncMock(return_value=JSONResponse({"ok": True}))
+        self.server._proxy_to_webapp = AsyncMock(return_value=JSONResponse({"ok": True}))
         with patch.object(self.server, "_is_authenticated", return_value=True):
             async with self.server.lifecycle_lock:
                 action = asyncio.create_task(self.server.route_proxy(request))
                 await asyncio.sleep(0)
-                self.server._proxy_to_dashboard.assert_not_awaited()
+                self.server._proxy_to_webapp.assert_not_awaited()
                 self.server.preparation["state"] = "running"
             response = await action
         self.assertEqual(response.status_code, 503)
-        self.server._proxy_to_dashboard.assert_not_awaited()
+        self.server._proxy_to_webapp.assert_not_awaited()
 
     async def test_native_onboarding_and_webhook_restart_producers_share_admission(self):
         self.server.guard = self.real_guard
-        self.server._proxy_to_dashboard = AsyncMock(return_value=JSONResponse({"ok": True}))
+        self.server._proxy_to_webapp = AsyncMock(return_value=JSONResponse({"ok": True}))
         paths = (
             "/api/webhooks/enable",
             "/api/messaging/telegram/onboarding/synthetic-pairing/apply",
@@ -179,21 +149,21 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                     async with self.server.lifecycle_lock:
                         action = asyncio.create_task(self.server.route_proxy(request))
                         await asyncio.sleep(0)
-                        self.server._proxy_to_dashboard.assert_not_awaited()
+                        self.server._proxy_to_webapp.assert_not_awaited()
                         self.server.preparation["state"] = "running"
                     response = await action
                     self.assertEqual(response.status_code, 503)
-                    self.server._proxy_to_dashboard.assert_not_awaited()
+                    self.server._proxy_to_webapp.assert_not_awaited()
 
     async def test_unrelated_native_api_is_not_serialized_as_gateway_lifecycle(self):
         # model/set now participates in setup's settings transaction; a
         # read-only credential validation still bypasses that lifecycle lock.
         request = Request({"type": "http", "method": "POST", "path": "/api/providers/validate", "headers": []})
-        self.server._proxy_to_dashboard = AsyncMock(return_value=JSONResponse({"ok": True}))
+        self.server._proxy_to_webapp = AsyncMock(return_value=JSONResponse({"ok": True}))
         async with self.server.lifecycle_lock:
             response = await self.server.route_proxy(request)
         self.assertEqual(response.status_code, 200)
-        self.server._proxy_to_dashboard.assert_awaited_once()
+        self.server._proxy_to_webapp.assert_awaited_once()
 
     def restore_request(self):
         incoming = io.BytesIO()
@@ -226,13 +196,12 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.server._run_hermes_cli = cli
         self.server._gateway_maintenance_check = AsyncMock(return_value=(77, None))
         self.server._verified_root_gateway_pid = Mock(side_effect=pid)
-        self.server.dash.stop = AsyncMock(side_effect=lambda: events.append("dashboard-stop"))
         self.server.gw.stop = AsyncMock(side_effect=lambda: events.append("owned-stop"))
         self.server._prepare_hermes = AsyncMock(return_value=False)
         response = await self.server.api_backup_restore(self.restore_request())
         self.assertEqual(response.status_code, 200)
         await self.server._preparation_task
-        self.assertEqual(events, ["backup", "dashboard-stop", "owned-stop", "native-stop", "gateway-absent", "import"])
+        self.assertEqual(events, ["backup", "owned-stop", "native-stop", "gateway-absent", "import"])
 
     async def test_restore_stop_failure_keeps_safety_copy_and_never_imports(self):
         commands = []
@@ -246,8 +215,8 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_hermes_cli = cli
         self.server._gateway_maintenance_check = AsyncMock(return_value=(77, None))
-        self.server.dash.stop = AsyncMock()
-        self.server.dash.start = AsyncMock()
+        self.server._verified_root_gateway_pid = Mock(return_value=77)   # Hermes was running
+        self.server.gw.start = AsyncMock()
         self.server._stop_gateway_for_maintenance = AsyncMock(side_effect=RuntimeError("still draining"))
         response = await self.server.api_backup_restore(self.restore_request())
         self.assertEqual(response.status_code, 503)
@@ -255,90 +224,7 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(list(self.server.BACKUP_DIR.glob("pre-restore-*.zip"))), 1)
         self.assertIsNone(self.server._restore_state())
         self.assertEqual(self.server.preparation["state"], "ready")
-        self.server.dash.start.assert_awaited_once()
-
-    async def test_apply_restarts_native_configured_gateway_without_template_model_env(self):
-        (self.home / "config.yaml").write_text(
-            "_config_version: 50\nmodel:\n  provider: custom\n  default: synthetic-model\n"
-            "  base_url: https://synthetic.example.invalid/v1\n  api_key: synthetic-key\n"
-        )
-        self.server.ENV_FILE.write_text("")
-        self.server._gateway_maintenance_check = AsyncMock(return_value=(77, None))
-        self.server.dash.stop = AsyncMock(return_value=True)
-        self.server.dash.start = AsyncMock(return_value=True)
-        self.server._stop_gateway_for_maintenance = AsyncMock()
-        self.server.gw.start = AsyncMock(return_value=True)
-        response = await self.server.api_dependencies_apply(object())
-        self.assertEqual(response.status_code, 200)
-        self.server.gw.start.assert_awaited_once_with()
-
-    async def test_dashboard_restart_keeps_native_action_registry_when_busy(self):
-        self.server._gateway_maintenance_check = AsyncMock(return_value=(77, JSONResponse({"error": "pending restart"}, status_code=409)))
-        self.server.dash.stop = AsyncMock()
-        self.server.dash.start = AsyncMock()
-        self.assertFalse(await self.server.dash.restart())
-        self.server.dash.stop.assert_not_awaited()
-        self.server.dash.start.assert_not_awaited()
-
-    async def test_restore_after_controlled_dashboard_stop_can_recover_in_same_process(self):
-        class Process:
-            returncode = None
-
-            def terminate(self):
-                self.returncode = 0
-
-            async def wait(self):
-                return self.returncode
-
-        self.server.dash.proc = Process()
-        self.server._verified_root_gateway_pid = Mock(return_value=None)
-        self.server._get_hermes_session_token = AsyncMock(return_value="synthetic-token")
-
-        async def get(url, **kwargs):
-            name = url.split("/actions/", 1)[1].split("/", 1)[0]
-            return httpx.Response(200, json={"name": name, "running": False, "pid": None})
-
-        client = SimpleNamespace(request=AsyncMock(side_effect=as_request(get)))
-        self.server.get_http_client = Mock(return_value=client)
-
-        async def cli(*args, **kwargs):
-            if args[0] == "backup":
-                with zipfile.ZipFile(args[2], "w") as archive:
-                    archive.writestr("config.yaml", "_config_version: 50\n")
-                return 0, "synthetic safety snapshot"
-            return 1, "synthetic failed import"
-
-        self.server._run_hermes_cli = cli
-        first = await self.server.api_backup_restore(self.restore_request())
-        self.assertEqual(first.status_code, 500)
-        self.assertTrue(self.server.dash._maintenance_stopped)
-        original = self.server._restore_state()["snapshot"]
-        second = await self.server.api_backup_restore(self.restore_request())
-        self.assertEqual(second.status_code, 500)  # Import ran and failed, not a preflight503.
-        self.assertEqual(self.server._restore_state()["snapshot"], original)
-        self.assertTrue(self.server.preparation["requires_restore"])
-        self.assertIsNone(self.server._preparation_task)
-        self.assertEqual(client.request.await_count, 4)  # No lost registry is queried during recovery.
-
-    async def test_controlled_dashboard_stop_is_not_authority_for_a_new_gateway(self):
-        self.server.dash.proc = SimpleNamespace(returncode=0)
-        self.server.dash._maintenance_stopped = True
-        self.assertIsNone(await self.server._native_gateway_action_busy(None))
-        with self.assertRaisesRegex(RuntimeError, "Dashboard exited"):
-            await self.server._native_gateway_action_busy(77)
-        self.server.dash._maintenance_stopped = False
-        with self.assertRaisesRegex(RuntimeError, "Dashboard exited"):
-            await self.server._native_gateway_action_busy(None)
-
-    async def test_new_dashboard_spawn_clears_maintenance_authority(self):
-        self.server.dash._maintenance_stopped = True
-        stream = asyncio.StreamReader()
-        stream.feed_eof()
-        process = SimpleNamespace(pid=77, returncode=None, stdout=stream)
-        with patch.object(self.server.asyncio, "create_subprocess_exec", new=AsyncMock(return_value=process)):
-            self.assertTrue(await self.server.dash.start())
-        self.assertFalse(self.server.dash._maintenance_stopped)
-        await self.server.dash._drain_task
+        self.server.gw.start.assert_awaited_once()   # brought back, nothing was imported
 
     async def test_restore_marker_write_failure_does_not_stop_live_children(self):
         commands = []
@@ -351,13 +237,11 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_hermes_cli = cli
         self.server._gateway_maintenance_check = AsyncMock(return_value=(77, None))
-        self.server.dash.stop = AsyncMock(wraps=self.server.dash.stop)
         self.server.gw.stop = AsyncMock(wraps=self.server.gw.stop)
         with patch.object(self.server, "_write_restore_state", side_effect=OSError("synthetic marker failure")):
             response = await self.server.api_backup_restore(self.restore_request())
         self.assertEqual(response.status_code, 503)
         self.assertEqual(commands, ["backup"])
-        self.server.dash.stop.assert_not_awaited()
         self.server.gw.stop.assert_not_awaited()
         self.assertEqual(self.server.preparation["state"], "failed")
         self.assertTrue(self.server.preparation["requires_restore"])
@@ -373,7 +257,6 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_hermes_cli = cli
         self.server._gateway_maintenance_check = AsyncMock(return_value=(None, None))
-        self.server.dash.stop = AsyncMock()
         self.server.gw.stop = AsyncMock()
         fsync = os.fsync
         for prior in (None, {"phase": "importing", "snapshot": "pre-restore-100-aaaaaaaa.zip"}):
@@ -401,7 +284,6 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.server.preparation, before)
             self.assertEqual(directory_syncs, 2)
         self.assertEqual(commands, ["backup", "backup"])
-        self.server.dash.stop.assert_not_awaited()
         self.server.gw.stop.assert_not_awaited()
 
     async def test_restore_publication_and_rollback_sync_failure_keep_import_gate(self):
@@ -415,7 +297,6 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         self.server._run_hermes_cli = cli
         self.server._gateway_maintenance_check = AsyncMock(return_value=(None, None))
-        self.server.dash.stop = AsyncMock()
         self.server.gw.stop = AsyncMock()
         fsync = os.fsync
 
@@ -431,7 +312,6 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server._restore_state()["phase"], "importing")
         self.assertEqual(self.server.preparation["state"], "failed")
         self.assertTrue(self.server.preparation["requires_restore"])
-        self.server.dash.stop.assert_not_awaited()
         self.server.gw.stop.assert_not_awaited()
 
     async def test_recovery_stop_failure_restores_prior_marker_without_starting_partial_state(self):
@@ -450,14 +330,14 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.server._run_hermes_cli = cli
         self.server._gateway_maintenance_check = AsyncMock(return_value=(None, None))
         self.server._stop_gateway_for_maintenance = AsyncMock(side_effect=RuntimeError("ambiguous identity"))
-        self.server.dash.start = AsyncMock()
+        self.server.gw.start = AsyncMock()
         response = await self.server.api_backup_restore(self.restore_request())
         self.assertEqual(response.status_code, 503)
         self.assertEqual(self.server._restore_state(), original)
         self.assertEqual(self.server.preparation, before)
-        self.server.dash.start.assert_not_awaited()
+        self.server.gw.start.assert_not_awaited()
 
-    async def test_cancelled_dashboard_stop_keeps_durable_import_gate_without_importing(self):
+    async def test_cancelled_gateway_stop_keeps_durable_import_gate_without_importing(self):
         stopped = asyncio.Event()
         release = asyncio.Event()
 
@@ -472,7 +352,7 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                 await release.wait()
                 return self.returncode
 
-        self.server.dash.proc = Process()
+        self.server.gw.proc = Process()
         self.server._gateway_maintenance_check = AsyncMock(return_value=(None, None))
         commands = []
 
@@ -512,7 +392,7 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.server._run_hermes_cli = cli
         self.server._gateway_maintenance_check = AsyncMock(return_value=(None, None))
         self.server._stop_gateway_for_maintenance = AsyncMock(side_effect=RuntimeError("still draining"))
-        self.server.dash.start = AsyncMock()
+        self.server.gw.start = AsyncMock()
         with patch.object(self.server, "_write_restore_state", side_effect=fail_rollback):
             response = await self.server.api_backup_restore(self.restore_request())
         self.assertEqual(response.status_code, 503)
@@ -520,7 +400,7 @@ class GatewayMaintenanceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.server._restore_state()["phase"], "importing")
         self.assertTrue(self.server.preparation["requires_restore"])
         self.assertEqual(self.server.preparation["state"], "failed")
-        self.server.dash.start.assert_not_awaited()
+        self.server.gw.start.assert_not_awaited()
 
     async def test_clock_rollback_keeps_original_anchor_and_new_verified_snapshot(self):
         self.server.BACKUP_DIR.mkdir(parents=True, exist_ok=True)

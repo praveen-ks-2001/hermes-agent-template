@@ -21,7 +21,7 @@ def json_request(body: dict, path: str = "/setup/api/x"):
     return SimpleNamespace(json=AsyncMock(return_value=body), headers={}, url=SimpleNamespace(path=path))
 
 
-class DashboardSignInTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
+class HermesSignInTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     async def test_login_mints_the_https_cookie_shape_railway_requests_use(self):
         # v0.23.4 reads only __Host- names on a request it sees as HTTPS (every
         # browser request through Railway's edge carries X-Forwarded-Proto).
@@ -59,7 +59,8 @@ class EnvironmentTests(ServerFixture, unittest.TestCase):
         )
         env = self.server.build_hermes_env()
         self.assertEqual(env["HERMES_HOME"], str(self.home))
-        self.assertNotIn("HERMES_MANAGED_DIR", env)
+        # The template sets it itself: Hermes' managed settings pin the Webapp.
+        self.assertEqual(env["HERMES_MANAGED_DIR"], str(self.server.managed_settings.MANAGED_DIR))
         self.assertNotIn("GATEWAY_STATUS_REPORT_URL", env)
         self.assertEqual(env["OPENROUTER_API_KEY"], "sk-or-test")
 
@@ -67,16 +68,6 @@ class EnvironmentTests(ServerFixture, unittest.TestCase):
         self.assertIn("HERMES_CONFIG_BACKEND", self.server.ENV_FILE_FORBIDDEN_KEYS)
         with patch.dict(os.environ, {"HERMES_CONFIG_BACKEND": "remote"}):
             self.assertNotIn("HERMES_CONFIG_BACKEND", self.server.build_hermes_env())
-
-    def test_public_url_always_travels_with_dashboard_credentials(self):
-        # v0.23.4's gateway hosts a gated dashboard listener too: a URL without
-        # credentials makes it exit at startup, in the gateway env as well.
-        with patch.dict(os.environ, {"RAILWAY_PUBLIC_DOMAIN": "bot.up.railway.app"}):
-            for env in (self.server.build_hermes_env(), self.server.build_dashboard_env()):
-                self.assertTrue(env["HERMES_DASHBOARD_PUBLIC_URL"].startswith("https://"))
-                self.assertTrue(env["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"])
-                self.assertTrue(env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"])
-        self.assertNotIn("HERMES_DASHBOARD_PUBLIC_URL", self.server.build_hermes_env())
 
 
 class ConfigBackendStartupTests(unittest.TestCase):
@@ -266,7 +257,7 @@ class MaintenanceStopTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.server._verified_root_gateway_pid = Mock(return_value=77)
         self.server._run_hermes_cli = AsyncMock(return_value=(1, "Refusing: 2 sessions are live"))
         with self.assertRaisesRegex(RuntimeError, "2 sessions are live"):
-            await self.server._stop_gateway_for_maintenance(dashboard_stopped=True)
+            await self.server._stop_gateway_for_maintenance()
         self.assertEqual(self.server._run_hermes_cli.await_args.args, ("gateway", "stop", "--yes"))
 
 

@@ -1185,7 +1185,7 @@
             <div class="card" style="padding:0;overflow:hidden;">
               <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--border);">
                 <span style="font-size:13px;">Model</span>
-                <span style="font-size:13px;word-break:break-all;" x-text="overview.model.name || 'Not chosen yet'"></span>
+                <span style="font-size:13px;word-break:break-all;" x-text="(overview.providers.length && overview.model.name) || 'Not chosen yet'"></span>
               </div>
               <template x-for="p in overview.providers" :key="p.id">
                 <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid var(--border);">
@@ -1194,7 +1194,7 @@
                 </div>
               </template>
             </div>
-            <p class="hint">Providers, keys and models are managed in Hermes: <a href="/">Open Hermes</a> → Settings → Providers &amp; Keys.</p>
+            <p class="hint">Providers, keys and models are managed in Hermes: <a href="/#/settings?panel=settings&amp;tab=agent%3Aproviders">Open Providers &amp; Keys in Hermes →</a></p>
 
             <div class="section-label" style="margin-top:18px;">Connections</div>
             <div class="card" style="padding:0;overflow:hidden;">
@@ -1206,7 +1206,7 @@
               </template>
               <p class="hint" style="padding:9px 14px;margin:0;" x-show="!overview.connections.length">No chat apps connected yet. Telegram, Discord, WhatsApp, Slack and others are set up in Hermes.</p>
             </div>
-            <p class="hint">Connections are managed in Hermes: <a href="/">Open Hermes</a> → Connections → Messaging.</p>
+            <p class="hint">Chat apps are connected in Hermes: <a href="/#/connections?tab=messaging">Open Connections in Hermes →</a> WhatsApp pairs from Hermes’ terminal: top-right ⌄ menu → Terminal, then run <code>hermes whatsapp</code> and scan the code with WhatsApp → Linked devices.</p>
           </div>
         </template>
 
@@ -1274,7 +1274,7 @@
           </div>
           <div x-show="status.storage?.status==='unknown'"
                style="font-size:12px;color:var(--text);margin-top:8px;">
-            The Hermes dashboard did not return a storage result. Database health is unconfirmed.
+            Hermes did not return a storage result (it may be stopped or starting). Database health is unconfirmed.
           </div>
         </div>
 
@@ -1306,9 +1306,8 @@
           <button class="btn success" @click="startGw()"        :disabled="gw.state==='running'">▶ Start</button>
           <button class="btn danger"  @click="stopGw()"         :disabled="gw.state==='stopped'">■ Stop</button>
           <button class="btn"         @click="restartGateway()">↺ Restart</button>
-          <button class="btn"         @click="applyDependencies()">Apply dependencies</button>
         </div>
-        <p class="hint">Apply dependencies restarts the Hermes dashboard and a running gateway after a plugin asks for a restart. A stopped gateway stays stopped; paused bots stay paused. Open chats briefly reconnect.</p>
+        <p class="hint">Stop turns all of Hermes off: chat apps, scheduled jobs and Hermes’ own pages. This admin page stays up, so you can start it again here. Restart also applies plugin and dependency changes; open chats reconnect after a few seconds.</p>
 
         <div class="card" x-show="status.preparation?.integrations?.length" x-cloak>
           <div class="section-label">Last integration check</div>
@@ -1316,10 +1315,10 @@
             <div style="margin-bottom:12px;">
               <strong x-text="item.profile + ' · ' + item.name"></strong>
               <p class="hint" x-text="item.message"></p>
-              <p class="hint" x-show="item.retry_command">Retry explicitly in the Hermes Console: <code x-text="item.retry_command"></code></p>
+              <p class="hint" x-show="item.retry_command">Retry in Hermes’ terminal (top-right ⌄ menu → Terminal): <code x-text="item.retry_command"></code></p>
             </div>
           </template>
-          <p class="hint">These results were recorded during preparation. After changing plugins or dependencies, check their current status in Hermes Dashboard &rarr; Plugins or Memory. Source presence does not verify service access or stored memories; test the integration before relying on backups of external provider files.</p>
+          <p class="hint">These results were recorded during preparation. After changing plugins or dependencies, check their current status in Hermes (Settings, or Hermes Market &rarr; Plugins). Source presence does not verify service access or stored memories; test the integration before relying on backups of external provider files.</p>
         </div>
 
       </div>
@@ -1598,62 +1597,51 @@
       </div>
       <div class="panel-body">
 
-        <!-- Part 1: LLM API Key -->
+        <!-- Part 1: AI provider -->
         <div class="guide-section">
           <div class="guide-section-title">
             <span class="guide-num">1</span>
-            Choose an LLM Provider
+            Choose an AI provider
           </div>
-          <p class="hint">Providers are set up in Hermes itself: open Hermes from the sidebar and use its provider settings. To use ChatGPT, sign in with your ChatGPT account there. For a free API-key option, follow the OpenRouter steps below.</p>
           <ol class="step-list">
             <li>
-              Go to <a href="https://openrouter.ai" target="_blank" rel="noopener">openrouter.ai</a> and create a free account.
+              <a href="/" style="color:var(--accent2);">Open Hermes</a>. The first time, it asks you to connect a model provider.
             </li>
             <li>
-              Once logged in, go to <a href="https://openrouter.ai/workspaces/default/keys" target="_blank" rel="noopener">openrouter.ai/workspaces/default/keys</a> and click <strong>Create Key</strong>.
-              <span class="step-note">Copy the generated API key — it starts with <code>sk-or-...</code></span>
+              Sign in with an account (<strong>Nous Portal</strong>, or a <strong>ChatGPT</strong> subscription under “Other providers”): Hermes shows a short code to confirm, and connects by itself.
             </li>
             <li>
-              OpenRouter offers many models, including free ones. To get started, you can pick a free model such as:
-              <span class="step-note"><code>nvidia/llama-3.3-nemotron-super-49b-v1:free</code></span>
-              <span class="step-note">Browse all available models at <a href="https://openrouter.ai/models" target="_blank" rel="noopener">openrouter.ai/models</a> — filter by "Free" to see no-cost options.</span>
+              Or choose <strong>I have an API key</strong> and pick your provider: OpenRouter, Anthropic, OpenAI, Gemini, MiniMax and many more, or <strong>Local / custom endpoint</strong> for any OpenAI-compatible service.
+              <span class="step-note">A free start: create a key at <a href="https://openrouter.ai/workspaces/default/keys" target="_blank" rel="noopener">openrouter.ai</a> (it starts with <code>sk-or-</code>), paste it under OpenRouter, and pick a model; filter by “Free” at <a href="https://openrouter.ai/models" target="_blank" rel="noopener">openrouter.ai/models</a>.</span>
             </li>
             <li>
-              <a href="/" style="color:var(--accent2);">Open Hermes</a> from the sidebar, add the key under <strong>OpenRouter</strong> in its provider settings, and choose the model.
-              <span class="step-note">
-                Want a different provider (Anthropic, DeepSeek, MiniMax, any OpenAI-compatible endpoint…)?
-                Hermes’ provider settings list every provider it supports.
-              </span>
+              Change it any time in Hermes: Settings → <strong>Providers &amp; Keys</strong>. The Overview page here shows what is set up.
             </li>
           </ol>
         </div>
 
-        <!-- Part 2: Telegram -->
+        <!-- Part 2: Chat apps -->
         <div class="guide-section">
           <div class="guide-section-title">
             <span class="guide-num">2</span>
-            Connect a Messaging Platform
+            Connect a chat app (optional)
           </div>
-          <p style="font-size:13px;color:var(--text-dim);margin-bottom:14px;">
-            Hermes Agent can work through messaging platforms. Connecting one is optional — the easiest to set up is <strong style="color:var(--text);">Telegram</strong>.
-          </p>
           <ol class="step-list">
             <li>
-              Open Telegram and search for <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>.
+              In Hermes, open <a href="/#/connections?tab=messaging" style="color:var(--accent2);">Connections → Messaging</a> and choose <strong>Telegram</strong>.
             </li>
             <li>
-              Send <code>/newbot</code> and follow the prompts — give your bot a name and username.
+              Quickest: <strong>Create with QR</strong>. Scan it in Telegram and confirm; Hermes creates the bot and fills in your Telegram user ID.
+              <span class="step-note">Or create a bot with <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> (<code>/newbot</code>) and paste its token, then add the Telegram user IDs allowed to talk to it.</span>
             </li>
             <li>
-              BotFather will reply with a <strong>Bot Token</strong> — it looks like <code>1234567890:ABCdefGhIjKlMnOpQrStUvWxYz</code>.
-              <span class="step-note">Copy this token.</span>
+              Turn the connection on. Changes apply straight away, no restart needed.
             </li>
             <li>
-              <a href="/" style="color:var(--accent2);">Open Hermes</a>, open its <strong>Telegram</strong> connection settings, and paste the Bot Token.
+              <strong>WhatsApp</strong> pairs from Hermes’ terminal: open the top-right ⌄ menu → <strong>Terminal</strong>, run <code>hermes whatsapp</code>, and scan the code with WhatsApp → Settings → Linked devices.
             </li>
             <li>
-              For <strong>Allowed User IDs</strong>, if you're just starting out, enter <code>*</code> to allow all users.
-              <span class="step-note">You can restrict access later by specifying individual Telegram user IDs.</span>
+              When someone new messages your bot, approve them under <strong>Users</strong> here, or in Hermes’ connection settings.
             </li>
           </ol>
         </div>
@@ -1694,12 +1682,20 @@
             <span class="meta-box"><span class="meta-label">Git branch</span><code>release/v1.0.3/2</code></span>
             <span class="meta-box version"><span class="meta-label">Hermes compatible version</span><code>v1.0.3</code></span>
           </div>
+          <div class="changelog-group">Changes to support upstream updates</div>
+          <ul class="changelog-list">
+            <li>Hermes is retiring its dashboard. Its new app, the Webapp (Hermes Desktop in your browser), now opens at your app’s address instead, behind the same sign-in. Chats, settings and other data carry over unchanged.</li>
+            <li>The Webapp runs inside the same Hermes program as your bots, so Stop on the admin page now turns all of Hermes off, including its pages; the admin page stays up to start it again. Apply dependencies is gone: Restart does the same.</li>
+            <li>Kanban is part of the Webapp but starts switched off: turn it on in Hermes Market → Plugins (once per browser). Existing boards and cards are kept. The dashboard’s Achievements page has no Webapp equivalent.</li>
+            <li>WhatsApp now pairs from Hermes’ terminal (top-right ⌄ menu → Terminal, run <code>hermes whatsapp</code>). Its helper is pre-installed, so pairing, and the first connection after a redeploy, no longer wait minutes for a download.</li>
+          </ul>
           <div class="changelog-group">Improvements</div>
           <ul class="changelog-list">
             <li>AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup’s forms did. Setup’s first page became an Overview showing what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.</li>
             <li>Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.</li>
             <li>Reset settings sets Hermes’ settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.</li>
             <li>Status shows how full the volume is.</li>
+            <li>Large downloads from Hermes (exports, files) stream through instead of being held in memory first.</li>
           </ul>
           <div class="changelog-group">Bug fixes</div>
           <ul class="changelog-list">
@@ -2355,10 +2351,6 @@ function app() {
     async startGw()        { await this.hermesAction('/setup/api/gateway/start', 'Gateway start requested'); },
     async stopGw()         { await this.hermesAction('/setup/api/gateway/stop', 'Gateway stopped'); },
     async restartGateway() { await this.hermesAction('/setup/api/gateway/restart', 'Gateway restart requested'); },
-    async applyDependencies() {
-      if (!confirm('Restart Hermes processes to apply dependencies? Active replies may be interrupted; open chats briefly reconnect.')) return;
-      await this.hermesAction('/setup/api/dependencies/apply', 'Hermes process reload requested');
-    },
     async retryPreparation() { await this.hermesAction('/setup/api/preparation/retry', 'Preparation retry started'); },
 
     // Clears hermes' ESTOP sentinel. No gateway restart: hermes re-stats the

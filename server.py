@@ -2,23 +2,26 @@
 Hermes Agent — Railway admin server.
 
 Responsibilities:
-  - Admin UI / setup wizard at /setup (Starlette + Jinja, cookie-auth guarded)
-  - Management API at /setup/api/* (config, status, logs, gateway, pairing)
-  - Reverse proxy at / and /* → native Hermes dashboard (hermes_cli/web_server, on 127.0.0.1:9119)
-  - Managed subprocesses: `hermes gateway` (agent) and `hermes dashboard` (native UI)
-  - Cookie-based session auth at /login (HMAC-signed, 7-day expiry, httponly)
+  - Admin page at /setup (Starlette + Jinja, cookie-auth guarded): Hermes'
+    status and lifecycle, logs, pairing approvals, backups and restore, and a
+    read-only overview of what Hermes reports as set up
+  - Management API at /setup/api/*
+  - Reverse proxy at / and /* (HTTP + an allowlist of WebSockets) → Hermes'
+    Webapp, which the gateway serves on 127.0.0.1:9120
+  - One managed subprocess, `hermes gateway run` (bots, cron and the Webapp),
+    supervised here because nothing else restarts it on Railway
+  - Cookie-based session auth at /setup/login (HMAC-signed, 7-day, httponly)
 
-Auth model: Basic Auth was dropped in favor of cookies because the Hermes React
-SPA's plain fetch() calls do not reliably include basic-auth creds across browsers,
-and basic-auth's per-directory protection space forced separate prompts for
-/setup and /. Cookies auto-include on every same-origin request, so both the
-setup UI and the proxied dashboard work with a single login. The cookie signing
-secret is regenerated on every process start, so any ADMIN_PASSWORD change on
-Railway (which triggers a redeploy) invalidates all existing sessions.
+Hermes' own UI is where providers, models, connections and every other Hermes
+setting change; /setup only shows them. The Webapp is switched on and pinned to
+loopback by Hermes' managed settings, which this server writes at every start
+(template_helpers/managed_settings.py).
 
-First-visit behavior: if no provider+model config exists, GET / redirects to /setup.
-Once configured, / proxies to the Hermes dashboard. A small "← Setup" widget is
-injected into every proxied HTML response so users can always return to the wizard.
+Auth model: one sign-in, ours. Cookies auto-include on every same-origin request,
+so /setup and the proxied Webapp work with a single login; the proxy signs in to
+Hermes on the user's behalf (HermesSession). The cookie signing secret is
+regenerated on every process start, so an ADMIN_PASSWORD change on Railway
+(which triggers a redeploy) invalidates all existing sessions.
 """
 
 # PEP 563 lazy annotations: keeps function/parameter type hints as strings so
@@ -50,13 +53,14 @@ import websockets.exceptions
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import (
     FileResponse,
     HTMLResponse,
     JSONResponse,
     RedirectResponse,
     Response,
+    StreamingResponse,
 )
 from starlette.routing import Route, WebSocketRoute
 from starlette.templating import Jinja2Templates
@@ -232,15 +236,13 @@ def estop_state() -> dict | None:
 PAIRING_TTL = 3600
 
 # Native Hermes dashboard — runs on loopback, fronted by our reverse proxy.
-HERMES_DASHBOARD_HOST = "127.0.0.1"
-HERMES_DASHBOARD_PORT = int(os.environ.get("HERMES_DASHBOARD_PORT", "9119"))
-HERMES_DASHBOARD_URL = f"http://{HERMES_DASHBOARD_HOST}:{HERMES_DASHBOARD_PORT}"
-
-# Header hermes' own SPA uses to present its per-process session token
-# (hermes_cli/web_server.py's _SESSION_HEADER_NAME) — see
-# _get_hermes_session_token() for why our own server-to-server calls to the
-# dashboard need it even on our loopback bind.
-_SESSION_TOKEN_HEADER = "X-Hermes-Session-Token"
+# Hermes' UI is the Webapp (Hermes Desktop in a browser), which the gateway
+# serves on loopback. It is switched on, and pinned to the address this proxy
+# targets, by the managed settings written at every start
+# (template_helpers/managed_settings.py). It replaced the deprecated
+# `hermes dashboard` subprocess in v1.0.3/2.
+from template_helpers import managed_settings  # noqa: E402
+HERMES_WEBAPP_URL = managed_settings.WEBAPP_URL
 
 # Mirror dashboard-ref-only/auth_proxy.py: strip only `host` (httpx sets it)
 # and `transfer-encoding` (httpx recomputes it from the body). Keep everything
@@ -469,9 +471,11 @@ def apply_template_config() -> None:
 def hermes_dashboard_credentials() -> tuple[str, str]:
     """Credentials hermes' `basic` auth provider accepts.
 
-    Single source of truth: the same pair is handed to the dashboard subprocess
-    AND used by HermesSession to log in. Resolving them in two places would let
-    them drift, and a drift means every proxied page 401s.
+    Single source of truth: the same pair is handed to the gateway, whose
+    Webapp signs in with Hermes' `basic` provider (the HERMES_DASHBOARD_* names
+    are Hermes' own, shared with the deprecated dashboard), AND used by
+    HermesSession to sign in. Resolving them in two places would let them
+    drift, and a drift means every proxied page 401s.
     """
     user = os.environ.get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "").strip()
     pw = os.environ.get("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "").strip()
@@ -482,8 +486,8 @@ def hermes_dashboard_auth_secret() -> str:
     """Token-signing key for hermes' basic-auth sessions, stable across deploys.
 
     Generated once and kept on the volume. Without a fixed secret hermes mints a
-    random key per process, so every dashboard restart (each config save calls
-    Dashboard.restart()) would invalidate the session HermesSession holds and
+    random key per process, so every gateway restart would invalidate the
+    session HermesSession holds and
     force a needless re-login.
     """
     explicit = os.environ.get("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "").strip()
@@ -517,13 +521,14 @@ def hermes_dashboard_auth_secret() -> str:
 # tickets; since v0.23.4 the session-token auth plugin also registers in gated
 # mode, so this token is a live dashboard credential there too — it is never
 # persisted and never handed to the gateway.
-_DASHBOARD_SESSION_TOKEN = secrets.token_urlsafe(32)
-
-
-def hermes_dashboard_public_url() -> str:
-    """Public origin hermes should build OAuth redirect_uris from, or ""."""
-    domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
-    return f"https://{domain}" if domain else ""
+def write_managed_settings() -> None:
+    """Pin the Webapp wiring (template_helpers/managed_settings.py) before any
+    Hermes process starts. The public URL is Railway's domain, as before; with
+    none (a local `docker run`) a reserved placeholder keeps Hermes' sign-in
+    gate on, which our proxy satisfies on the user's behalf (HermesSession)."""
+    url = managed_settings.public_url(os.environ.get("RAILWAY_PUBLIC_DOMAIN"))
+    managed_settings.write(url)
+    print(f"[server] Hermes Webapp pinned to {HERMES_WEBAPP_URL} (public URL {url})", flush=True)
 
 
 # Env keys that kill the dashboard if a hermes subprocess ever sees them. The
@@ -597,10 +602,10 @@ def build_hermes_env() -> dict[str, str]:
 
     .env values take priority over Railway env vars. We build the env this way
     so hermes's own dotenv loading (which reads the same file) doesn't shadow
-    our values. Shared by every hermes subprocess we spawn (gateway, dashboard)
-    — a subprocess started without this (e.g. via a bare env=None, which just
-    inherits our own process env from container boot) never sees provider keys
-    saved later through the setup wizard, since those only ever land in
+    our values. Shared by every hermes subprocess we spawn (the gateway and
+    maintenance CLI runs) — a subprocess started without this (e.g. via a bare
+    env=None, which just inherits our own process env from container boot)
+    never sees keys saved later in Hermes, since those only ever land in
     HERMES_HOME/.env, not in our own os.environ.
     """
     from template_helpers.migrate_hermes_configs import IMAGE_EXECUTION_ENV_KEYS, validate_profile_execution_environment
@@ -713,33 +718,19 @@ def build_hermes_env() -> dict[str, str]:
     # provider is registered — so it is only ever set alongside credentials that
     # satisfy it. ADMIN_PASSWORD is always populated (generated when unset), so
     # in practice this is always on; the guard keeps the ordering explicit.
+    # The managed settings that pin the Webapp (and its public URL, which turns
+    # the sign-in gate on) live where Hermes looks by default; force it so a
+    # Railway variable cannot point every Hermes process somewhere else.
+    env["HERMES_MANAGED_DIR"] = str(managed_settings.MANAGED_DIR)
     user, password = hermes_dashboard_credentials()
-    if user and password:
-        env["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"] = user
-        env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"] = password
-        env["HERMES_DASHBOARD_BASIC_AUTH_SECRET"] = hermes_dashboard_auth_secret()
-        public_url = hermes_dashboard_public_url()
-        if public_url:
-            env["HERMES_DASHBOARD_PUBLIC_URL"] = public_url
-    return env
-
-
-def build_dashboard_env() -> dict[str, str]:
-    """Build the dashboard env with a token stable across in-container respawns.
-
-    Keep this dashboard-only: the gateway neither needs nor should inherit the
-    browser's loopback session credential. An inbound Railway/.env value is
-    intentionally overwritten; this wrapper owns both ends of that trust
-    boundary, and `_sanitize_env_file()` prevents Hermes' override=True dotenv
-    load from replacing it after spawn.
-    """
-    env = build_hermes_env()
-    env["HERMES_DASHBOARD_SESSION_TOKEN"] = _DASHBOARD_SESSION_TOKEN
+    env["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"] = user
+    env["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"] = password
+    env["HERMES_DASHBOARD_BASIC_AUTH_SECRET"] = hermes_dashboard_auth_secret()
     return env
 
 
 def _sanitize_env_file() -> None:
-    """Drop .env keys that would kill the dashboard or break its sign-in."""
+    """Drop .env keys the template owns: they would stop Hermes or break its sign-in."""
     # Line-based on purpose: every other line is kept exactly as written.
     # The wizard-era writer re-rendered the whole file, which dropped Hermes'
     # quoting (a value with " #", quotes or spaces came back changed).
@@ -765,7 +756,7 @@ def _sanitize_env_file() -> None:
         print(f"[server] could not strip {removed} from .env: {e}", flush=True)
         return
     print(f"[server] removed {', '.join(removed)} from .env — the template owns these: "
-          f"they would stop Hermes from starting or break the dashboard's sign-in", flush=True)
+          f"they would stop Hermes from starting or break its sign-in", flush=True)
 
 
 # ── Auth (cookie-based) ───────────────────────────────────────────────────────
@@ -850,7 +841,10 @@ def guard(request: Request) -> Response | None:
         if request.url.query:
             rt = f"{rt}?{request.url.query}"
         return RedirectResponse(f"/setup/login?returnTo={_url_quote(rt)}", status_code=302)
-    return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    if request.url.path.startswith("/setup/"):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    # Hermes' Webapp follows `login_url` on an unauthenticated API answer.
+    return JSONResponse({"error": "unauthenticated", "login_url": "/setup/login"}, status_code=401)
 
 
 LOGIN_PAGE_HTML = """<!DOCTYPE html>
@@ -1192,7 +1186,7 @@ class Gateway:
             msg = ("[gateway] exited (code 78: fatal config) — not respawning. "
                    "Check the Logs panel for the reason (an invalid platform, "
                    "multiplexer or gateway.api_port setting, a profile marked as "
-                   "running elsewhere, a WhatsApp passkey challenge, a dashboard "
+                   "running elsewhere, a WhatsApp passkey challenge, a sign-in "
                    "sign-in setting, or a dependency repair that needs "
                    "`hermes pm repair`), fix it, then Start the gateway.")
             self.logs.append(msg)
@@ -1323,12 +1317,9 @@ class Gateway:
             # A gateway this supervisor did not start currently holds the root
             # pid record (see _stray_gateway_watcher); None when there is none.
             "foreign_pid": self.foreign_pid,
-            # That gateway is the dashboard's Chat-only one (bots and cron off).
-            "chat_only": bool(self.foreign_pid and self.chat_only),
         }
 
     foreign_pid: int | None = None
-    chat_only = False
 
 
 gw = Gateway()
@@ -1346,10 +1337,11 @@ async def _reconcile_stray_gateway() -> None:
     gateway takes over, so a crash is respawned again. Not wanted → a plain
     `hermes gateway stop`, which v0.23.4 refuses while a turn is in flight, so
     a Cron "Run now" or Kanban job finishes first and the stop lands on a
-    later pass. Not wanted but Chat-only (v1.0.x `--sessions-only`, no bots or
-    cron) → left alone so dashboard Chat keeps working while the bots are off.
-    Native dashboard Start/Stop/Restart update desired_running in
-    route_proxy, so the two UIs agree on what the operator asked for."""
+    later pass. Stop means all of Hermes, so a chat-only `--sessions-only`
+    gateway a Hermes client started is stopped too (it would also serve the
+    Webapp: the managed settings apply to every gateway). Hermes' own Restart
+    updates desired_running in route_proxy, so both UIs agree on what the
+    operator asked for."""
     if (preparation["state"] != "ready" or backup_lock.locked() or lifecycle_lock.locked()
             or gw.state in ("starting", "stopping", "error")):
         return  # maintenance, a lifecycle change or a pending respawn owns this moment
@@ -1360,22 +1352,8 @@ async def _reconcile_stray_gateway() -> None:
     ours = gw.proc.pid if gw.proc is not None and gw.proc.returncode is None else None
     if pid is None or pid == ours:
         gw.foreign_pid = None
-        gw.chat_only = False
         return
     gw.foreign_pid = pid
-    # v1.0.x runs dashboard Chat (and Cron "Run now") inside a gateway
-    # (dashboard.sessions unset = gateway, hermes_cli/web_server_session_relay.py).
-    # With none running, the dashboard starts `gateway run --idle-exit
-    # --sessions-only`: no messaging platform, no cron ticker, gone after 10 idle
-    # minutes. It does not contradict "stopped" (the bots stay off), and stopping
-    # it only made Chat drop and start it again on every pass, so leave it alone.
-    # A full gateway still replaces it when the bots should run (upstream does the
-    # same: gateway/run_sessions_only.py).
-    try:
-        from gateway.run_sessions_only import running_gateway_is_sessions_only
-        gw.chat_only = await asyncio.to_thread(running_gateway_is_sessions_only, Path(HERMES_HOME), pid)
-    except (ImportError, OSError, ValueError):
-        gw.chat_only = False
     try:
         if await _native_gateway_action_busy(pid):
             return  # a native Start/Stop/Restart is still settling
@@ -1389,8 +1367,6 @@ async def _reconcile_stray_gateway() -> None:
             gw.logs.append(msg)
             print(msg, flush=True)
             await gw.start()
-            return
-        if gw.chat_only:
             return
         rc, output = await _run_hermes_cli("gateway", "stop", timeout=GATEWAY_STOP_TIMEOUT)
         if rc == 0:
@@ -1528,137 +1504,9 @@ async def _prepare_hermes(mode: str) -> bool:
         await asyncio.gather(*readers, return_exceptions=True)
 
 
-# ── Hermes dashboard subprocess ───────────────────────────────────────────────
-class Dashboard:
-    """Manages the `hermes dashboard` subprocess (native Hermes web UI).
-
-    Bound to loopback only — we expose it to the public internet through our
-    reverse proxy on $PORT, where edge basic auth guards every request.
-    The dashboard is independent of the gateway: it reads config files
-    directly and tolerates a stopped gateway.
-
-    Spawned with the same merged env (OS env + HERMES_HOME + .env contents)
-    as the gateway — see build_hermes_env(). Without it, the dashboard process
-    only ever sees our own os.environ from container boot, before any
-    provider key exists; the embedded Chat tab's agent-init then fails with
-    "No inference provider configured" even though /setup shows a key saved,
-    because hermes' own provider auto-resolution (hermes_cli/auth.py) reads
-    credentials via plain os.getenv(), not by re-parsing .env from disk. Since
-    the dashboard only starts once at boot, restart() must be called whenever
-    a provider key is saved so the running process picks up the new env.
-
-    All subprocess output is streamed to our stdout (→ Railway logs) with a
-    `[dashboard]` prefix AND retained in a ring buffer for diagnostics.
-    Unexpected exits are explicitly logged with their return code.
-    """
-
-    def __init__(self):
-        self.proc: asyncio.subprocess.Process | None = None
-        self.logs: deque[str] = deque(maxlen=300)
-        self._drain_task: asyncio.Task | None = None
-        self._maintenance_stopped = False
-
-    async def start(self):
-        if self.proc and self.proc.returncode is None:
-            return True
-        try:
-            self.proc = await asyncio.create_subprocess_exec(
-                "hermes", "dashboard",
-                "--host", HERMES_DASHBOARD_HOST,
-                "--port", str(HERMES_DASHBOARD_PORT),
-                "--no-open",
-                # --skip-build: the Dockerfile pre-builds the React dashboard
-                # into hermes_cli/web_dist/ at image time. This flag tells
-                # hermes to trust that dist and skip its npm build check,
-                # which would otherwise add ~30s to first startup (hermes >= v2026.5.16).
-                "--skip-build",
-                # NOTE: the embedded Chat tab (/api/pty + /api/ws + /api/events)
-                # is unconditionally enabled since hermes v2026.6.5. `--tui` was
-                # removed then (aborting startup), and has been a hidden no-op
-                # back-compat flag since v2026.6.19 — it carries no meaning, so
-                # it is not passed. The image pre-builds the TUI bundle
-                # (HERMES_TUI_DIR) so the PTY child spawns instantly on first
-                # chat connect.
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                env=build_dashboard_env(),
-            )
-            self._maintenance_stopped = False
-            print(f"[dashboard] spawned pid={self.proc.pid} → {HERMES_DASHBOARD_URL}", flush=True)
-            # One line describing the auth shape this dashboard was started
-            # with. Nearly every dashboard-side problem in this template comes
-            # down to these two facts, so a user can paste this instead of
-            # needing shell access to diagnose it.
-            public_url = hermes_dashboard_public_url()
-            user, _ = hermes_dashboard_credentials()
-            if public_url:
-                print(f"[dashboard] auth gate ON — public_url={public_url} user={user!r}; "
-                      f"this proxy signs in for you, so no second login should appear",
-                      flush=True)
-            else:
-                print("[dashboard] auth gate OFF — no RAILWAY_PUBLIC_DOMAIN, so hermes "
-                      "builds MCP OAuth redirects from the loopback address and those "
-                      "sign-ins will not complete", flush=True)
-            self._drain_task = asyncio.create_task(self._drain())
-            return True
-        except Exception as e:
-            print(f"[dashboard] FAILED to spawn: {e!r}", flush=True)
-            return False
-
-    async def _drain(self):
-        """Stream subprocess output to Railway logs (prefixed) and a ring buffer."""
-        assert self.proc and self.proc.stdout
-        try:
-            async for raw in self.proc.stdout:
-                line = ANSI_ESCAPE.sub("", raw.decode(errors="replace").rstrip())
-                self.logs.append(line)
-                print(f"[dashboard] {line}", flush=True)
-        except Exception as e:
-            print(f"[dashboard] drain error: {e!r}", flush=True)
-        finally:
-            rc = self.proc.returncode if self.proc else None
-            if rc is not None and rc != 0:
-                print(f"[dashboard] EXITED with code {rc} — reverse proxy will return 503 until restart", flush=True)
-            elif rc == 0:
-                print(f"[dashboard] exited cleanly (code 0)", flush=True)
-
-    async def stop(self):
-        if not self.proc or self.proc.returncode is not None:
-            return False
-        self.proc.terminate()
-        try:
-            # v2026.9.21 joins its non-daemon state.db reconciliation worker on
-            # shutdown, after stopping hosted rooms and closing attached Chat
-            # PTYs. Upstream's own dashboard process manager gives that path a
-            # 10s SIGTERM grace: killing earlier can strand a ui-tui descendant
-            # holding a deleted state.db-wal generation, which makes the next
-            # dashboard start refuse. Keep 5s of headroom over upstream's floor.
-            await asyncio.wait_for(self.proc.wait(), timeout=15)
-        except asyncio.TimeoutError:
-            self.proc.kill()
-            await self.proc.wait()
-        return True
-
-    async def restart(self):
-        """Respawn so a freshly-saved provider key reaches the embedded Chat tab.
-
-        Drops any live /api/pty, /api/ws, /api/events connections (the
-        reverse-proxy WS pumps just see the upstream close and the SPA
-        reconnects) — an acceptable trade-off since the alternative is Chat
-        staying broken until a full redeploy.
-        """
-        _, error = await _gateway_maintenance_check()
-        if error is not None:
-            print(f"[dashboard] restart deferred: {error.body.decode(errors='replace')}", flush=True)
-            return False
-        await self.stop()
-        return await self.start()
-
-
-dash = Dashboard()
-
-# Shared async HTTP client for the reverse proxy. Created lazily so we pick up
-# the running event loop, torn down in lifespan.
+# ── Loopback HTTP client ──────────────────────────────────────────────────────
+# Shared async HTTP client for the reverse proxy and hermes_api(). Created
+# lazily so it picks up the running event loop, torn down in lifespan.
 _http_client: httpx.AsyncClient | None = None
 
 
@@ -1668,7 +1516,7 @@ def get_http_client() -> httpx.AsyncClient:
         _http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(30.0, connect=5.0),
             follow_redirects=False,
-            # Every call is loopback to the dashboard. With the default
+            # Every call is loopback to Hermes. With the default
             # trust_env an HTTP(S)_PROXY / ALL_PROXY Railway variable would
             # send them to that proxy, and every proxied page would fail.
             trust_env=False,
@@ -1676,20 +1524,6 @@ def get_http_client() -> httpx.AsyncClient:
     return _http_client
 
 
-async def _get_hermes_session_token() -> str:
-    """The dashboard session token for the template's own server-to-server calls.
-
-    The template provisions it (build_dashboard_env → HERMES_DASHBOARD_SESSION_TOKEN,
-    which hermes' resolve_session_token() adopts), so there is nothing to discover.
-    It used to be scraped from the served SPA shell, but v1.0.x stopped injecting
-    ``__HERMES_SESSION_TOKEN__`` into dashboard HTML (web_server_surface.py:
-    html_token=False) and ungated /auth/password-login now 403s, which left every
-    call below unauthenticated without a public domain. Sent as
-    X-Hermes-Session-Token it is accepted ungated (web_server.py
-    _has_valid_session_token) and gated (the session-token provider,
-    dashboard_auth/middleware.py). Async only for its callers' shape.
-    """
-    return _DASHBOARD_SESSION_TOKEN
 
 
 # ── Route handlers ────────────────────────────────────────────────────────────
@@ -2000,19 +1834,20 @@ def _verified_root_gateway_pid() -> int | None:
 
 
 async def _native_gateway_action_busy(gateway_pid: int | None) -> str | None:
-    """Check the native action registry before stopping its Dashboard owner."""
-    if dash.proc is None:
-        # This container has never started a Dashboard, including recovery from
-        # an interrupted restore after a container restart: no native action ran.
+    """Check Hermes' native action registry (Webapp Restart and friends) before
+    maintenance stops the gateway. The registry lives in the gateway's own
+    process, so a gateway that is not answering has none to consult: nothing
+    can be in flight there, and every native action that outlives it still ends
+    in our supervisor (exit 75), which maintenance holds off via _stopping."""
+    if gateway_pid is None:
         return None
-    if dash.proc.returncode is not None:
-        if dash._maintenance_stopped and gateway_pid is None:
-            return None
-        raise RuntimeError("Dashboard exited; native gateway actions cannot be checked. Redeploy before retrying maintenance.")
     for name in NATIVE_GATEWAY_ACTIONS:
-        response = await hermes_api("GET", f"/api/actions/{name}/status?lines=1", timeout=3.0)
+        try:
+            response = await hermes_api("GET", f"/api/actions/{name}/status?lines=1", timeout=3.0)
+        except httpx.RequestError:
+            return None
         if response.status_code != 200:
-            raise RuntimeError("Could not verify native gateway actions. Wait for Dashboard to recover before retrying.")
+            raise RuntimeError("Could not verify Hermes' native actions. Wait a moment and retry.")
         payload = response.json()
         if (not isinstance(payload, dict) or payload.get("name") != name
                 or not isinstance(payload.get("running"), bool)):
@@ -2038,7 +1873,7 @@ async def _gateway_maintenance_check() -> tuple[int | None, Response | None]:
     return pid, None
 
 
-async def _stop_gateway_for_maintenance(*, dashboard_stopped: bool = False) -> None:
+async def _stop_gateway_for_maintenance() -> None:
     """Stop owned and native-detached root gateways, then prove safe absence."""
     deadline = time.monotonic() + GATEWAY_STOP_TIMEOUT
     await gw.stop()
@@ -2062,34 +1897,6 @@ async def _stop_gateway_for_maintenance(*, dashboard_stopped: bool = False) -> N
         if remaining <= 0:
             raise RuntimeError("Gateway is still draining. No restore or reload was started; retry once it stops.")
         await asyncio.sleep(min(0.2, remaining))
-    if dashboard_stopped:
-        dash._maintenance_stopped = True
-
-
-async def api_dependencies_apply(request: Request):
-    """Load the selected PM environment without rewriting user configuration."""
-    if err := guard(request): return err
-    if backup_lock.locked():
-        return JSONResponse({"error": "Wait for the backup or restore to finish."}, status_code=409)
-    async with backup_lock, lifecycle_lock:
-        if err := guard(request): return err
-        pid, error = await _gateway_maintenance_check()
-        if error is not None:
-            return error
-        was_running = (gw.state == "starting" or (gw.proc is not None and gw.proc.returncode is None)
-                       or pid is not None)
-        dashboard_stopped = await dash.stop()
-        try:
-            await _stop_gateway_for_maintenance(dashboard_stopped=dashboard_stopped)
-        except (ImportError, OSError, RuntimeError, ValueError) as exc:
-            await dash.start()
-            return JSONResponse({"error": str(exc)}, status_code=503)
-        gateway_ok, dashboard_ok = await _start_children(gateway=was_running)
-        if not dashboard_ok:
-            return JSONResponse({"error": "Dashboard could not restart. Check deployment logs."}, status_code=503)
-        if not gateway_ok:
-            return JSONResponse({"error": "Gateway could not restart. Check Logs."}, status_code=503)
-    return JSONResponse({"ok": True})
 
 
 async def api_preparation_retry(request: Request):
@@ -2719,9 +2526,9 @@ def build_maintenance_env() -> dict[str, str]:
 async def _run_hermes_cli(*args: str, timeout: float = BACKUP_SUBPROCESS_TIMEOUT) -> tuple[int, str]:
     """Run a `hermes <args>` subcommand, capturing combined stdout+stderr.
 
-    Shares build_hermes_env() with Gateway/Dashboard so the CLI sees provider
-    keys saved via /setup (not just our own os.environ). Never raises — like
-    Gateway.start()/Dashboard.start(), a failed spawn (missing binary, bad env)
+    Shares build_hermes_env() with the Gateway so the CLI sees keys saved in
+    Hermes (not just our own os.environ). Never raises — like Gateway.start(),
+    a failed spawn (missing binary, bad env)
     is reported as a (rc, message) pair so every caller gets one uniform error
     shape instead of an unhandled exception surfacing as a generic 500.
     """
@@ -3432,8 +3239,7 @@ async def api_backup_restore(request: Request) -> Response:
             gateway_was_running = (gw.state == "starting" or (gw.proc is not None and gw.proc.returncode is None)
                                    or await asyncio.to_thread(_verified_root_gateway_pid) is not None)
             try:
-                dashboard_stopped = await dash.stop()
-                await _stop_gateway_for_maintenance(dashboard_stopped=dashboard_stopped)
+                await _stop_gateway_for_maintenance()
             except (ImportError, OSError, RuntimeError, ValueError) as exc:
                 preparation.update(previous_preparation)
                 try:
@@ -3446,9 +3252,9 @@ async def api_backup_restore(request: Request) -> Response:
                 # Only resume a previously ready, unchanged installation.
                 if (previous_preparation["state"] == "ready"
                         and not previous_preparation.get("requires_restore")
-                        and await dash.start() is False):
+                        and gateway_was_running and await gw.start() is False):
                     preparation.update(state="failed", phase="failed", requires_restore=False,
-                                       message="No import was started, but Dashboard could not restart. Retry preparation after checking deployment logs.")
+                                       message="No import was started, but Hermes could not restart. Retry preparation after checking deployment logs.")
                 return JSONResponse({"error": str(exc)}, status_code=503)
             preparation.update(state="running", phase="restore", message="Importing backup; Hermes is stopped…")
             rc, output = await _run_hermes_cli("import", str(upload_path), "--force")
@@ -3458,7 +3264,7 @@ async def api_backup_restore(request: Request) -> Response:
                 # gateway) still holds the home. Stop again and retry once.
                 print("[restore] import refused before writing; stopping Hermes again and retrying once", flush=True)
                 try:
-                    await _stop_gateway_for_maintenance(dashboard_stopped=True)
+                    await _stop_gateway_for_maintenance()
                     rc, output = await _run_hermes_cli("import", str(upload_path), "--force")
                 except (ImportError, OSError, RuntimeError, ValueError) as exc:
                     output = f"{output}\n{exc}"
@@ -3486,11 +3292,9 @@ async def api_backup_restore(request: Request) -> Response:
                 _write_restore_state(pending_restore)
                 preparation.update(previous_preparation)
                 restarted = previous_preparation["state"] == "ready" and not previous_preparation.get("requires_restore")
-                if restarted:
-                    _, dashboard_ok = await _start_children(gateway=gateway_was_running)
-                    if not dashboard_ok:
-                        preparation.update(state="failed", phase="failed", requires_restore=False,
-                                           message="Nothing was restored, but Dashboard could not restart. Retry preparation after checking deployment logs.")
+                if restarted and gateway_was_running and await gw.start() is False:
+                    preparation.update(state="failed", phase="failed", requires_restore=False,
+                                       message="Nothing was restored, but Hermes could not restart. Retry preparation after checking deployment logs.")
                 reason = next((line.strip() for line in output.splitlines()
                                if "Import refused" in line or "Error:" in line), "Hermes refused the archive.")
                 return JSONResponse(
@@ -3555,23 +3359,15 @@ def _import_changed_nothing(rc: int, output: str) -> bool:
         line.startswith("Error: ") for line in output.splitlines())
 
 
-# ── Reverse proxy → Hermes dashboard ──────────────────────────────────────────
-_WIDGET_LINK_STYLE = (
-    "background:rgba(20,24,31,0.92);backdrop-filter:blur(8px);"
-    "border:1px solid #252d3d;border-radius:6px;padding:6px 12px;"
-    "color:#c9d1d9;text-decoration:none;display:inline-flex;"
-    "align-items:center;gap:6px;"
-)
-BACK_TO_SETUP_WIDGET = (
-    '<div id="hermes-back-widget" style="position:fixed;bottom:14px;right:14px;'
-    'z-index:99999;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;'
-    'font-size:11px;display:flex;gap:8px;">'
-    f'<a href="/setup" style="{_WIDGET_LINK_STYLE}">← Setup</a>'
-    f'<a href="/logout" style="{_WIDGET_LINK_STYLE}">Sign out</a>'
-    '</div>'
-)
-
-# Dashboard actions that can install software at runtime. Their persistence is
+# ── Reverse proxy → Hermes' Webapp ────────────────────────────────────────────
+# Everything outside /setup is Hermes' own UI, served by the gateway at
+# HERMES_WEBAPP_URL. This proxy is the real gate: our cookie sign-in (guard()),
+# our same-origin check on writes and sockets, Host stripped to loopback
+# (HOP_BY_HOP; Hermes 400s any other Host on a loopback bind). Hermes' own
+# sign-in gate is on too (the pinned public URL turns it on) and HermesSession
+# satisfies it on the user's behalf, so nobody meets a second login.
+# Hermes UI actions that can install software at runtime (the Webapp calls the
+# same routes the dashboard did; it runs on the same backend). Their persistence is
 # provider-specific: PM selections and tool installs can live on the data
 # volume, while some provider hooks still mutate the disposable image.
 # The MCP catalog install route is gone (v1.0.x answers 410 at
@@ -3598,10 +3394,10 @@ _IN_CONTAINER_INSTALL_RE = re.compile(
 # moment. The POST warning below now describes mixed persistence accurately.
 _IN_CONTAINER_INSTALL_PUT_RE = re.compile(r"^/api/tools/toolsets/[^/]+$")
 
-# Catalog plugin installs from the dashboard: v1.0.x's Messaging setup installs
+# Catalog plugin installs from Hermes' UI: v1.0.x's Messaging setup installs
 # official/verified platform plugins on pick (web_routers/messaging.py), through
 # the same installer as the agent-plugins route. Both land in
-# $HERMES_HOME/plugins + installs/ on the volume, so log-only (no confirm()).
+# $HERMES_HOME/plugins + installs/ on the volume, so log-only.
 _PLUGIN_INSTALL_RE = re.compile(r"^/api/(?:messaging/catalog/[^/]+/install|dashboard/agent-plugins/install)$")
 
 
@@ -3621,54 +3417,34 @@ def _in_container_install_kind(method: str, path: str) -> str | None:
         return "plugin-install"
     return None
 
-# Warn without claiming every install vanishes on redeploy. The upstream
-# installer may use the durable lazy target, a persistent home path, or a
-# provider-specific shell hook. The Docker stamp blocks only core self-update.
-IMMUTABLE_INSTALL_WARNING_JS = (
-    '<script>(function(){'
-    'var f=window.fetch;if(!f||window.__hermesImmutableWarn)return;'
-    'window.__hermesImmutableWarn=1;'
-    'window.fetch=function(input,init){try{'
-    'var u=(typeof input==="string")?input:(input&&input.url)||"";'
-    'var m=((init&&init.method)||(input&&input.method)||"GET").toUpperCase();'
-    'if(m==="POST"&&/\\/api\\/(memory\\/providers\\/[^\\/]+\\/setup|tools\\/toolsets\\/[^\\/]+\\/post-setup)/.test(u)&&'
-    '!window.confirm("MESSAGE FROM THE TEMPLATE CREATOR\\n'
-    '----------------------------------------\\n\\n'
-    'This setup may install software at runtime. Hermes packages installed in '
-    'the persistent /data directory survive redeploys; some provider-specific '
-    'installers write into the disposable image and may need to be run again.\\n\\n'
-    'Your saved settings and credentials remain on the volume. After a redeploy, '
-    'check that this integration is still available.\\n\\n'
-    'Continue with setup?"))'
-    '{return Promise.reject(new Error("Cancelled: immutable deployment"));}'
-    '}catch(e){}return f.apply(this,arguments);};})();</script>'
-)
+HERMES_SESSION_COOKIE_RE = re.compile(r"(?:__Host-|__Secure-)?hermes_(?:session|webapp_signin)")
 
-# Cookie names hermes' dashboard-auth sessions use, in every variant hermes
-# writes: bare (plain HTTP), __Host- (HTTPS) and __Secure- (HTTPS behind a
-# forwarded prefix). Stripped from inbound requests so a stale browser copy can
-# never shadow the session we hold.
-HERMES_SESSION_COOKIE_RE = re.compile(r"(?:__Host-|__Secure-)?hermes_session")
-
-# Request headers the HTTP proxy drops on top of HOP_BY_HOP. v0.23.4's cookie
+# Request headers the HTTP proxy drops on top of HOP_BY_HOP. Hermes' cookie
 # reader names the session cookie from the request shape: a forwarded prefix
 # turns __Host- into __Secure-, which would no longer match the session we
-# minted. The dashboard is mounted at "/" here, so a prefix is never genuine.
+# minted. The Webapp is mounted at "/" here, so a prefix is never genuine.
 PROXY_DROPPED_REQUEST_HEADERS = HOP_BY_HOP | {"x-forwarded-prefix"}
+# Response headers never passed back: hop-by-hop, and a length that no longer
+# holds once the body is streamed through.
+PROXY_DROPPED_RESPONSE_HEADERS = HOP_BY_HOP | {"content-length", "connection", "keep-alive"}
+# A proxied response may stream for a long time (exports, file downloads,
+# remote-machine relays); only a silent upstream counts as stuck.
+PROXY_TIMEOUT = httpx.Timeout(connect=5.0, read=300.0, write=60.0, pool=5.0)
 
 
 class HermesSession:
-    """The dashboard session this proxy logs in with, on the user's behalf.
+    """The Hermes sign-in this proxy holds on the user's behalf.
 
-    Users authenticate once at our own login. Hermes' auth gate exists only so a
-    public URL can be declared (which is what makes MCP OAuth redirects resolve
-    to the real host), so nobody should ever meet a second login screen: we hold
-    a hermes session here and inject it into every proxied request.
+    Users sign in once, at our own /setup/login. Hermes' sign-in gate is on
+    because the Webapp has a public URL (managed settings), so the proxy signs
+    in to Hermes' bundled `basic` provider with the credentials it handed the
+    gateway (hermes_dashboard_credentials()) and presents that session on every
+    proxied request. The browser never holds Hermes' cookies: session cookies
+    Hermes rotates on a response are kept here instead.
 
     Recovery is always possible because we hold the password — an expired or
-    invalidated session is just a re-login, not a dead end. Callers pass the
-    generation they last saw so a burst of concurrent 401s triggers ONE login
-    rather than one per request.
+    invalidated session is just a re-login. Callers pass the generation they
+    last saw so a burst of concurrent 401s triggers ONE login.
     """
 
     def __init__(self) -> None:
@@ -3681,17 +3457,28 @@ class HermesSession:
         """Current (generation, cookies) — cheap, lock-free read path."""
         return self._generation, dict(self._cookies)
 
+    def keep_rotated(self, set_cookie: str) -> None:
+        """Adopt a session cookie Hermes set on a proxied response (a refreshed
+        access token, say), so the next request presents the current one."""
+        pair = set_cookie.split(";", 1)[0]
+        name, sep, value = pair.partition("=")
+        name = name.strip()
+        if not sep or not HERMES_SESSION_COOKIE_RE.match(name):
+            return
+        attributes = set_cookie.lower()
+        if not value or "max-age=0" in attributes or "expires=thu, 01 jan 1970" in attributes:
+            self._cookies.pop(name, None)
+        else:
+            self._cookies[name] = value.strip()
+
     async def refresh(self, seen_generation: int) -> bool:
-        """Log in unless another caller already did since `seen_generation`."""
+        """Sign in unless another caller already did since `seen_generation`."""
         async with self._lock:
             if self._generation != seen_generation:
                 return bool(self._cookies)
             if self._cookies:
-                # Expected on a dashboard restart or after the 12h access-token
-                # TTL. Logged so a burst of these is visibly a session problem
-                # rather than an unexplained slowdown.
-                print("[dashboard-auth] dashboard rejected the held session — "
-                      "signing in again", flush=True)
+                # Expected after a gateway restart or the access-token TTL.
+                print("[hermes-auth] Hermes rejected the held session — signing in again", flush=True)
             if await self._login():
                 self._generation += 1
                 return True
@@ -3700,37 +3487,30 @@ class HermesSession:
     async def _login(self) -> bool:
         user, password = hermes_dashboard_credentials()
         try:
-            # v0.23.4's dashboard_auth/cookies._read_with_fallback reads ONLY the
-            # __Host- cookie name on a request it sees as HTTPS, and it sees one
-            # whenever the request carries X-Forwarded-Proto: https — which every
-            # browser request through Railway's edge does, via this proxy. A
-            # login over plain loopback HTTP mints bare names, so every proxied
-            # page 401'd into DASHBOARD_AUTH_FAILED_HTML. Mint the session for
-            # the HTTPS shape: plain-HTTP reads (local Docker, no edge) still
-            # accept every variant, so this works on both.
+            # Hermes reads only the __Host- cookie names on a request it sees
+            # as HTTPS, which every browser request through Railway's edge is
+            # (X-Forwarded-Proto: https, trusted from loopback). Mint the session
+            # for that shape; plain-HTTP reads (local Docker) accept every name.
             resp = await get_http_client().post(
-                f"{HERMES_DASHBOARD_URL}/auth/password-login",
+                f"{HERMES_WEBAPP_URL}/auth/password-login",
                 json={"provider": "basic", "username": user, "password": password},
                 headers={"x-forwarded-proto": "https"},
             )
         except httpx.RequestError as e:
-            print(f"[dashboard-auth] login request failed: {e!r}", flush=True)
+            print(f"[hermes-auth] sign-in request failed: {e!r}", flush=True)
             return False
         if resp.status_code != 200:
-            # Don't spam every request once credentials are genuinely wrong.
             if not self._failed_note:
                 self._failed_note = True
-                print(
-                    f"[dashboard-auth] login rejected ({resp.status_code}). The "
-                    f"dashboard will 401 until ADMIN_PASSWORD (or the explicit "
-                    f"HERMES_DASHBOARD_BASIC_AUTH_* vars) match what the "
-                    f"dashboard subprocess was started with.",
-                    flush=True,
-                )
+                print(f"[hermes-auth] Hermes rejected the sign-in ({resp.status_code}). Hermes pages will "
+                      f"401 until Hermes restarts with the current ADMIN_PASSWORD (or the explicit "
+                      f"HERMES_DASHBOARD_BASIC_AUTH_* variables).", flush=True)
             return False
+        # All four cookies matter, including hermes_webapp_signin: without that
+        # binding the Webapp answers 401 signed_out.
         self._cookies = {k: v for k, v in resp.cookies.items()}
         self._failed_note = False
-        print(f"[dashboard-auth] signed in as {user!r} ({len(self._cookies)} cookies)", flush=True)
+        print(f"[hermes-auth] signed in as {user!r} ({len(self._cookies)} cookies)", flush=True)
         return bool(self._cookies)
 
 
@@ -3745,18 +3525,16 @@ async def hermes_api(method: str, path: str, *, timeout: float = 5.0) -> httpx.R
     presented in the shape they were minted for (X-Forwarded-Proto: https),
     with one re-login on a 401. Raises httpx.RequestError when Hermes is not
     answering."""
-    token = await _get_hermes_session_token()
-
     async def send(session: dict[str, str]) -> httpx.Response:
-        headers = {"x-forwarded-proto": "https", _SESSION_TOKEN_HEADER: token}
+        headers = {"x-forwarded-proto": "https"}
         if session:
             headers["cookie"] = "; ".join(f"{key}={value}" for key, value in session.items())
-        return await get_http_client().request(method, f"{HERMES_DASHBOARD_URL}{path}", headers=headers,
+        return await get_http_client().request(method, f"{HERMES_WEBAPP_URL}{path}", headers=headers,
                                                timeout=httpx.Timeout(timeout, connect=0.5))
 
     generation, session = hermes_session.snapshot()
     response = await send(session)
-    if _needs_dashboard_login(response.status_code, response.headers.get("location", "")):
+    if _needs_hermes_login(response.status_code, response.headers.get("location", "")):
         if await hermes_session.refresh(generation):
             _, session = hermes_session.snapshot()
             response = await send(session)
@@ -3764,106 +3542,93 @@ async def hermes_api(method: str, path: str, *, timeout: float = 5.0) -> httpx.R
 
 
 def _merge_session_cookie(header: str | None, session: dict[str, str]) -> str:
-    """Replace any inbound hermes session cookies with the ones we hold."""
-    kept = [
-        part.strip() for part in (header or "").split(";")
-        if part.strip() and not HERMES_SESSION_COOKIE_RE.match(part.strip())
-    ]
+    """The Cookie header Hermes gets: the browser's own cookies, minus our
+    sign-in cookie (Hermes has no business with it) and any Hermes session
+    cookie, plus the session we hold."""
+    kept = []
+    for part in (header or "").split(";"):
+        part = part.strip()
+        name = part.split("=", 1)[0].strip()
+        if part and name != COOKIE_NAME and not HERMES_SESSION_COOKIE_RE.match(name):
+            kept.append(part)
     kept.extend(f"{k}={v}" for k, v in session.items())
     return "; ".join(kept)
 
 
-def _needs_dashboard_login(status: int, location: str) -> bool:
-    """True when hermes is telling us the injected session is not (or no longer) valid."""
+def _needs_hermes_login(status: int, location: str) -> bool:
+    """True when Hermes says the injected session is not (or no longer) valid."""
     if status == 401:
         return True
     return status in (302, 303, 307) and location.split("?", 1)[0].endswith("/login")
 
 
-# Shown only when hermes rejects our login — i.e. the credentials the dashboard
-# subprocess started with no longer match the ones we resolve. The usual cause
-# is ADMIN_PASSWORD changing without the dashboard being restarted.
-DASHBOARD_AUTH_FAILED_HTML = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>Dashboard sign-in failed</title>
-<style>body{background:#0d0f14;color:#c9d1d9;font-family:ui-monospace,Menlo,monospace;
-display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
-.card{max-width:480px;padding:32px;border:1px solid #252d3d;border-radius:12px;
-background:#14181f;text-align:center}
-h1{font-size:16px;color:#d29922;margin:0 0 12px;font-weight:600}
-p{font-size:13px;color:#6b7688;line-height:1.6;margin:0 0 16px}
-a{color:#6272ff;text-decoration:none;border:1px solid #252d3d;border-radius:6px;
-padding:7px 14px;font-size:12px;display:inline-block}
-a:hover{border-color:#6272ff}</style></head>
-<body><div class="card">
-<h1>⚠ Could not sign in to the Hermes dashboard</h1>
-<p>The admin panel is fine — only the embedded dashboard rejected our sign-in.</p>
-<p>This usually means the admin password changed after the dashboard started.
-Use Apply dependencies from Status to restart the Hermes processes, or redeploy.</p>
-<a href="/setup">← Back to Setup</a>
-</div></body></html>"""
+def _browser_same_origin(conn: HTTPConnection) -> bool:
+    """Our own CSRF/CSWSH check: a browser's Origin, when sent, must name the
+    address the browser itself addressed (Host, or X-Forwarded-Host behind a
+    proxy). Hermes' own Origin checks compare against its public URL, which a
+    custom domain or a local run does not match, so the proxy decides here and
+    does not forward Origin on sockets (Hermes allows a missing one)."""
+    origin = conn.headers.get("origin")
+    if not origin:
+        return True
+    try:
+        netloc = _urlparse(origin).netloc.lower()
+    except ValueError:
+        return False
+    addressed = {conn.headers.get("host", "").strip().lower()}
+    addressed.update(h.strip().lower() for h in conn.headers.get("x-forwarded-host", "").split(","))
+    return bool(netloc) and netloc in addressed
 
 
-DASHBOARD_UNAVAILABLE_HTML = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>Dashboard starting…</title>
-<style>body{background:#0d0f14;color:#c9d1d9;font-family:ui-monospace,Menlo,monospace;
-display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
-.card{max-width:480px;padding:32px;border:1px solid #252d3d;border-radius:12px;
-background:#14181f;text-align:center}
-h1{font-size:16px;color:#d29922;margin:0 0 12px;font-weight:600}
-p{font-size:13px;color:#6b7688;line-height:1.6;margin:0 0 16px}
-a{color:#6272ff;text-decoration:none;border:1px solid #252d3d;border-radius:6px;
-padding:7px 14px;font-size:12px;display:inline-block}
-a:hover{border-color:#6272ff}</style></head>
-<body><div class="card">
-<h1>⚠ Hermes dashboard unavailable</h1>
-<p>The native Hermes dashboard is not responding on port %d.<br>
-It may still be starting up, or it may have crashed.</p>
-<p>Try refreshing in a few seconds, or head back to setup.</p>
-<a href="/setup">← Back to Setup</a>
-</div>
-<script>setTimeout(()=>location.reload(),4000);</script>
-</body></html>""" % HERMES_DASHBOARD_PORT
+def _hermes_page(title: str, heading: str, body: str, *, refresh_s: int | None = None) -> str:
+    """Our own small page for moments Hermes' UI cannot answer."""
+    meta = f'<meta http-equiv="refresh" content="{refresh_s}">' if refresh_s else ""
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+{meta}<title>{title}</title>
+<style>body{{background:#0d0f14;color:#c9d1d9;font-family:ui-monospace,Menlo,monospace;
+display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}}
+.card{{max-width:480px;padding:32px;border:1px solid #252d3d;border-radius:12px;background:#14181f;text-align:center}}
+h1{{font-size:16px;color:#d29922;margin:0 0 12px;font-weight:600}}
+p{{font-size:13px;color:#6b7688;line-height:1.6;margin:0 0 16px}}
+a{{color:#6272ff;text-decoration:none;border:1px solid #252d3d;border-radius:6px;padding:7px 14px;font-size:12px;display:inline-block}}
+a:hover{{border-color:#6272ff}}</style></head>
+<body><div class="card"><h1>{heading}</h1>{body}<a href="/setup">Open the admin page</a></div></body></html>"""
 
 
-# v1.0.x shows "this dashboard is deprecated: run `hermes gateway migrate
-# --backends` / `hermes webapp`" on every native page
-# (web/src/components/DashboardDeprecatedBanner.tsx). Those commands do not apply
-# here: the template runs the dashboard itself. Hidden, not removed upstream.
-HIDE_DEPRECATION_BANNER_CSS = '<style>[data-testid="dashboard-deprecated-banner"]{display:none!important}</style>'
+HERMES_AUTH_FAILED_HTML = _hermes_page(
+    "Hermes sign-in failed", "⚠ Could not sign in to Hermes",
+    "<p>The admin page is fine; only Hermes rejected the template's sign-in.</p>"
+    "<p>This usually means the admin password changed after Hermes started. "
+    "Restart Hermes from Status, or redeploy.</p>")
 
 
-def _ungated_token_script() -> str:
-    """The page's session token when hermes' sign-in gate is off (no public domain).
+def _hermes_unavailable(request: Request) -> Response:
+    """What the browser gets while the Webapp is not answering: our page or a
+    JSON error, never a raw proxy failure. A starting or restarting Hermes
+    gets a page that reloads itself; a stopped or failed one points at /setup."""
+    state = gw.status().get("state")
+    coming = state in ("starting", "running", "error") or preparation["state"] == "running"
+    if "text/html" not in request.headers.get("accept", "").lower():
+        return JSONResponse({"error": "hermes_unavailable", "state": state,
+                             "detail": "Hermes is starting." if coming else "Hermes is not running."},
+                            status_code=503)
+    if coming:
+        page = _hermes_page("Hermes is starting…", "Hermes is starting…",
+                            "<p>This page reloads by itself in a few seconds.</p>", refresh_s=4)
+    else:
+        page = _hermes_page("Hermes is stopped", "Hermes is not running",
+                            "<p>Start it from the admin page (Status), or check Logs for why it stopped.</p>")
+    return HTMLResponse(page, status_code=503)
 
-    v1.0.x stopped putting it into dashboard HTML (web_server_surface.py
-    html_token=False): an ungated tab must hold a terminal-printed launch link
-    instead, which never reaches a browser here, so every page showed "Open Hermes
-    from your terminal". Our own login protects this page, exactly as before,
-    when hermes injected the token itself. The inline script runs before the
-    SPA's deferred module, whose adoptLaunchSession() then finds it. A gated
-    dashboard (RAILWAY_PUBLIC_DOMAIN set) signs the tab in itself and uses
-    tickets, so nothing is added there.
-    """
-    if hermes_dashboard_public_url():
-        return ""
-    return f"<script>window.__HERMES_SESSION_TOKEN__={json.dumps(_DASHBOARD_SESSION_TOKEN)};</script>"
 
-
-async def _proxy_to_dashboard(request: Request) -> Response:
-    """Forward an authenticated request to the Hermes dashboard subprocess.
-
-    Assumes edge auth (basic auth middleware) has already validated the caller.
-    HTTP-only: the native Hermes dashboard does not use WebSockets.
-    """
+async def _proxy_to_webapp(request: Request) -> Response:
+    """Forward an authenticated request to Hermes' Webapp and stream the answer back."""
     client = get_http_client()
-    target = f"{HERMES_DASHBOARD_URL}{request.url.path}"
+    target = f"{HERMES_WEBAPP_URL}{request.url.path}"
     if request.url.query:
         target = f"{target}?{request.url.query}"
-
-    req_headers = {
-        k: v for k, v in request.headers.items()
-        if k.lower() not in PROXY_DROPPED_REQUEST_HEADERS
-    }
+    req_headers = {k: v for k, v in request.headers.items() if k.lower() not in PROXY_DROPPED_REQUEST_HEADERS}
     body = await request.body()
 
     async def send(session: dict[str, str]) -> httpx.Response:
@@ -3871,152 +3636,123 @@ async def _proxy_to_dashboard(request: Request) -> Response:
         merged = _merge_session_cookie(headers.pop("cookie", None), session)
         if merged:
             headers["cookie"] = merged
-        return await client.request(request.method, target, headers=headers, content=body)
+        upstream_request = client.build_request(request.method, target, headers=headers, content=body,
+                                                timeout=PROXY_TIMEOUT)
+        return await client.send(upstream_request, stream=True)
 
     generation, session = hermes_session.snapshot()
     try:
         upstream = await send(session)
-        # hermes' auth gate is on (we declare a public URL so MCP OAuth
-        # redirects resolve to the real host), so a 401 — or a bounce to
-        # /login — means the session we injected is absent or expired. Re-login
-        # once and replay. The browser must never receive that redirect: /login
-        # is OUR route, so forwarding it would bounce the user straight back
-        # here, forever.
-        if _needs_dashboard_login(upstream.status_code, upstream.headers.get("location", "")):
+        # A 401 (or a bounce to /login) means the session we injected is absent
+        # or expired: sign in again and replay once. The browser must never get
+        # Hermes' /login: our sign-in is /setup/login.
+        if _needs_hermes_login(upstream.status_code, upstream.headers.get("location", "")):
+            await upstream.aclose()
             if await hermes_session.refresh(generation):
                 _, session = hermes_session.snapshot()
-                upstream = await send(session)
-    except (httpx.ConnectError, httpx.ConnectTimeout):
-        return HTMLResponse(DASHBOARD_UNAVAILABLE_HTML, status_code=503)
+            upstream = await send(session)
     except httpx.RequestError as e:
-        print(f"[proxy] upstream error for {request.method} {request.url.path}: {e}", flush=True)
-        return HTMLResponse(DASHBOARD_UNAVAILABLE_HTML, status_code=502)
+        if not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+            print(f"[proxy] upstream error for {request.method} {request.url.path}: {e!r}", flush=True)
+        return _hermes_unavailable(request)
 
-    # Still unauthenticated after a fresh login — credentials genuinely don't
-    # match what the dashboard subprocess started with. Fail visibly rather
-    # than forwarding a redirect that would loop.
-    if _needs_dashboard_login(upstream.status_code, upstream.headers.get("location", "")):
+    if _needs_hermes_login(upstream.status_code, upstream.headers.get("location", "")):
+        await upstream.aclose()
         user, _ = hermes_dashboard_credentials()
-        print(f"[dashboard-auth] still unauthenticated after signing in as {user!r} — "
-              f"{request.method} {request.url.path}. The dashboard subprocess was started "
-              f"with different credentials; use Apply dependencies from Status or redeploy.", flush=True)
-        return HTMLResponse(DASHBOARD_AUTH_FAILED_HTML, status_code=502)
+        print(f"[hermes-auth] still unauthenticated after signing in as {user!r} — {request.method} "
+              f"{request.url.path}. Hermes was started with different credentials; restart it from Status "
+              f"or redeploy.", flush=True)
+        if "text/html" in request.headers.get("accept", "").lower():
+            return HTMLResponse(HERMES_AUTH_FAILED_HTML, status_code=502)
+        return JSONResponse({"error": "hermes_signin_failed",
+                             "detail": "Hermes rejected the template's sign-in. Restart Hermes from Status."},
+                            status_code=502)
 
-    # Surface non-2xx responses from hermes into Railway logs so we can
-    # diagnose 401/500s without needing browser DevTools access.
+    headers: list[tuple[str, str]] = []
+    for key, value in upstream.headers.multi_items():
+        lower = key.lower()
+        if lower in PROXY_DROPPED_RESPONSE_HEADERS:
+            continue
+        if lower == "set-cookie" and HERMES_SESSION_COOKIE_RE.match(value.split("=", 1)[0].strip()):
+            hermes_session.keep_rotated(value)   # Hermes' session stays server-side
+            continue
+        headers.append((key, value))
+
     if upstream.status_code >= 400:
-        body_snip = upstream.content[:200].decode("utf-8", errors="replace")
-        print(
-            f"[proxy] {request.method} {request.url.path} -> {upstream.status_code} "
-            f"body={body_snip!r}",
-            flush=True,
-        )
-
-    # Strip hop-by-hop and length/encoding headers — Starlette recomputes them.
-    resp_headers = {
-        k: v for k, v in upstream.headers.items()
-        if k.lower() not in HOP_BY_HOP
-        and k.lower() not in ("content-encoding", "content-length")
-    }
-
-    content = upstream.content
-    content_type = upstream.headers.get("content-type", "").lower()
-
-    # Inject the "← Setup" widget into HTML pages so users can always return,
-    # plus the immutable-install confirm shim (see IMMUTABLE_INSTALL_WARNING_JS),
-    # the deprecation-banner hide and, ungated only, the page's session token.
-    if "text/html" in content_type and b"</body>" in content:
-        try:
-            text = content.decode("utf-8", errors="replace")
-            text = text.replace(
-                "</body>",
-                _ungated_token_script() + HIDE_DEPRECATION_BANNER_CSS
-                + BACK_TO_SETUP_WIDGET + IMMUTABLE_INSTALL_WARNING_JS + "</body>",
-                1,
-            )
-            content = text.encode("utf-8")
-        except Exception:
-            pass  # on any error, fall back to raw upstream content
-
-    return Response(
-        content=content,
-        status_code=upstream.status_code,
-        headers=resp_headers,
-    )
+        # Small by nature: read it whole and leave a trail in `railway logs`.
+        content = await upstream.aread()
+        await upstream.aclose()
+        if upstream.status_code == 503 and "text/html" in request.headers.get("accept", "").lower():
+            # Hermes answers its first seconds after a (re)start with a JSON
+            # "gateway_not_ready"; a browser gets our page that reloads itself.
+            return _hermes_unavailable(request)
+        print(f"[proxy] {request.method} {request.url.path} -> {upstream.status_code} "
+              f"body={content[:200].decode('utf-8', errors='replace')!r}", flush=True)
+        response = Response(content=content, status_code=upstream.status_code)
+    else:
+        response = StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code,
+                                     background=BackgroundTask(upstream.aclose))
+    for key, value in headers:
+        response.headers.append(key, value)
+    return response
 
 
 async def route_root(request: Request) -> Response:
-    """GET /: first-visit smart redirect, otherwise proxy to the dashboard.
-
-    - Unconfigured + bare GET `/` → bounce to `/setup` so new users land on
-      the wizard instead of a half-empty dashboard.
-    - Sidebar / in-app links pass `?force=1` to opt out of that redirect —
-      users who explicitly want the dashboard (e.g. to set providers via
-      the Keys tab) can still reach it without saving config first.
-    - Non-GET (SPA API calls, etc.) always proxy through.
-    """
+    """GET /: Hermes' Webapp, once preparation is done (it asks for an AI
+    provider itself when none is set up). Old `/?force=1` links still work."""
     if err := guard(request): return err
     if preparation["state"] != "ready":
         return RedirectResponse("/setup", status_code=302)
-    return await _proxy_to_dashboard(request)
+    return await _proxy_to_webapp(request)
 
 
 async def route_proxy(request: Request) -> Response:
-    """Catch-all: forward any unmatched path to the Hermes dashboard."""
+    """Catch-all: forward any unmatched path to Hermes' Webapp."""
     if err := guard(request): return err
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not _browser_same_origin(request):
+        return JSONResponse({"error": "cross_origin", "detail": "Refused a request from another site."},
+                            status_code=403)
     if request.method == "POST" and request.url.path == "/auth/logout":
-        # The native Log out (shown because hermes' sign-in gate is on behind our
-        # login). v1.0.x's logout also revokes that dashboard session, which is
-        # the one HermesSession shares for every proxied request, so forwarding it
-        # produced an error page until the next re-login. Our login is the real
-        # gate: sign out of the template instead. The SPA then loads /login,
-        # which guard() sends to /setup/login.
+        # Hermes' own Log out: its logout would revoke the session HermesSession
+        # shares for every proxied request. Our sign-in is the real gate, so
+        # sign out of the template instead.
         return await logout(request)
     if request.method == "POST" and request.url.path in NATIVE_RESTORE_PATHS:
         return JSONResponse(
-            {"detail": "On this Railway template, restore backups from Setup → Backup & Restore "
+            {"detail": "On this Railway template, restore backups from the admin page → Backup & Restore "
                        "(/setup). It takes a safety snapshot and stops Hermes first.",
              "error": "use_setup_restore"},
             status_code=409,
         )
-    settings_write = request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path in NATIVE_SETUP_WRITE_PATHS
     lifecycle_change = request.method == "POST" and (
         request.url.path in NATIVE_GATEWAY_LIFECYCLE_PATHS
         or NATIVE_GATEWAY_ONBOARDING_PATH.fullmatch(request.url.path)
     )
-    if settings_write or lifecycle_change:
-        # Native routes launch detached lifecycle commands. Serialize their
-        # admission with Save/Apply/Restore. Native config/env/model saves share
-        # that lock so the two UIs cannot interleave our staged settings write.
-        # Maintenance then checks the native
-        # action registry before stopping Dashboard and touching user state.
+    if lifecycle_change:
+        # Hermes' own Restart (Settings ▸ System) and the onboarding/webhook
+        # routes launch detached lifecycle commands. Serialize their admission
+        # with Start/Stop/Restore, and record the operator's intent.
         async with lifecycle_lock:
             if err := guard(request): return err
-            response = await _proxy_to_dashboard(request)
+            response = await _proxy_to_webapp(request)
             if response.status_code < 400:
                 if request.url.path in ("/api/gateway/start", "/api/gateway/restart"):
                     gw.desired_running = True
                 elif request.url.path == "/api/gateway/stop":
                     gw.desired_running = False
             return response
-    # Leave a trail when an in-container install runs: the browser already got
-    # the confirm() from IMMUTABLE_INSTALL_WARNING_JS, but this is the only
-    # record in `railway logs` explaining why a provider works now and breaks
-    # after the next redeploy.
+    # Leave a trail when an in-container install runs: the only record in
+    # `railway logs` of why something works now and is gone after a redeploy.
     kind = _in_container_install_kind(request.method, request.url.path)
     if kind == "warned":
         print(f"[proxy] runtime setup requested: {request.url.path} — "
               "persistence depends on the install target", flush=True)
     elif kind == "install-on-enable":
-        # No confirm() fires for this one — see _IN_CONTAINER_INSTALL_PUT_RE.
-        # This line is the only trace that a toolset toggle kicked off a
-        # background `hermes tools post-setup`, so keep it even though the
-        # install itself most likely lands on the volume.
         print(f"[proxy] toolset enable may trigger an install-on-enable: "
-              f"{request.method} {request.url.path} (hermes >= v2026.8.13)", flush=True)
+              f"{request.method} {request.url.path}", flush=True)
     elif kind == "plugin-install":
         print(f"[proxy] plugin install requested: {request.url.path} — installs onto the volume", flush=True)
-    return await _proxy_to_dashboard(request)
+    return await _proxy_to_webapp(request)
 
 
 async def route_setup_404(request: Request) -> Response:
@@ -4086,23 +3822,6 @@ def _pre_upgrade_warning() -> str | None:
     return None
 
 
-async def _start_children(*, gateway: bool) -> tuple[bool, bool]:
-    """Start the gateway (when wanted) and then the dashboard; return (gateway_ok, dashboard_ok).
-
-    Gateway first: a v1.0.x dashboard keeps a session-relay socket to its
-    profile's gateway and starts a Chat-only one when none is running
-    (hermes_cli/web_server_session_relay.py). Started after ours, it finds ours
-    starting and attaches (gateway_runtime.ensure_gateway_runtime waits for a
-    pending owner) instead of booting a second gateway that --replace would kill.
-    A gateway failure never keeps the dashboard down: both are always attempted.
-    """
-    gateway_ok = True
-    if gateway:
-        gateway_ok = await gw.start() is not False
-    dashboard_ok = await dash.start() is not False
-    return gateway_ok, dashboard_ok
-
-
 async def _initialize_hermes(mode: str = "startup"):
     async with backup_lock, lifecycle_lock:
         try:
@@ -4144,11 +3863,8 @@ async def _initialize_hermes(mode: str = "startup"):
                 _consolidate_pairing_dirs()
                 if pending:
                     _write_restore_state(None)
-            gateway_ok, dashboard_ok = await _start_children(gateway=True)
-            if not dashboard_ok:
-                raise RuntimeError("Dashboard could not start. Check deployment logs.")
-            if not gateway_ok:
-                raise RuntimeError("Gateway could not start. Check Logs.")
+            if await gw.start() is False:
+                raise RuntimeError("Hermes could not start. Check Logs.")
         except Exception as exc:
             preparation.update(state="failed", phase="failed", message=str(exc))
             print(f"[preparation] ERROR: {exc}", flush=True)
@@ -4162,6 +3878,12 @@ async def lifespan(app):
         _manual_backup_jobs_reconcile(_manual_backup_jobs_read())
     except (OSError, ValueError) as exc:
         print(f"[backup-job] could not reconcile jobs at boot: {exc}", flush=True)
+    try:
+        write_managed_settings()
+    except OSError as exc:
+        # Without it the gateway would run with its Webapp off: say so loudly.
+        print(f"[server] ERROR: could not write Hermes' managed settings: {exc} — "
+              f"Hermes' pages will be unavailable", flush=True)
     preparation.update(state="running", phase="starting", message="Preparing Hermes…")
     _preparation_task = asyncio.create_task(_initialize_hermes())
     watcher = asyncio.create_task(_stray_gateway_watcher())
@@ -4176,11 +3898,7 @@ async def lifespan(app):
         if _manual_backup_task is not None:
             _manual_backup_task.cancel()
             await asyncio.gather(_manual_backup_task, return_exceptions=True)
-        await asyncio.gather(
-            gw.stop(),
-            dash.stop(),
-            return_exceptions=True,
-        )
+        await asyncio.gather(gw.stop(), return_exceptions=True)
         global _http_client
         if _http_client is not None:
             await _http_client.aclose()
@@ -4188,56 +3906,45 @@ async def lifespan(app):
 
 
 # ── WebSocket reverse proxy ──────────────────────────────────────────────────
-# The hermes dashboard exposes several WebSocket endpoints for its embedded
-# Chat, console and plugins. The browser SPA opens these and they must flow
-# through our reverse proxy. /api/pub is opened only by the PTY child against loopback and is
-# intentionally NOT proxied — exposing it would let an authed user spam events
-# into channels. It lives at /api/pub (not under /api/plugins/), so the plugin
-# prefix route below does not match it.
+# The Webapp's live connections. A fail-closed allowlist (invariant 1): a socket
+# Hermes adds later 403s at our uvicorn until listed here — re-derive it from
+# the Webapp bundle (apps/desktop/src) on every Hermes bump. v1.0.3:
+#   /api/ws                         the gateway's JSON-RPC socket: chat, sessions, settings
+#   /api/host-terminal              the built-in terminal (View ⌄ → Terminal): a shell here
+#   /api/audio/speak-stream         spoken replies
+#   /api/audio/transcribe-stream    voice input
+#   /api/display/ws                 Agent Screen
+#   /api/relay/<id>/<path>          connections relayed to other machines
+#   /api/plugins/<name>/...         plugin sockets (Kanban's live board feed)
+# /api/pub (a loopback-only publisher) is deliberately not proxied, and the
+# dashboard-era /api/pty, /api/events and /api/console, which the Webapp does
+# not use, no longer are.
 #
-#   /api/pty                  binary stream — embedded TUI keystrokes/output
-#   /api/ws                   JSON-RPC      — gateway sidecar driving Chat metadata
-#   /api/events               text frames   — dashboard subscriber for /api/pub fan-out
-#   /api/console              text frames   — Hermes Console modal (System tab →
-#                             "Open console"), added in v2026.7.20. Same
-#                             pre-accept gates and same ?token= credential as
-#                             /api/pty, so plain forwarding is enough. Without
-#                             this route the button dies on one failed connect
-#                             with "Console connection failed before the server
-#                             handshake" (it does NOT retry, so nothing shows
-#                             up in railway logs).
-#   /api/plugins/<name>/...   plugin-contributed sockets. Mounted by hermes
-#                             under /api/plugins/<name>/ (web_server.
-#                             _mount_plugin_api_routes), e.g. kanban's
-#                             /api/plugins/kanban/events live task feed. Added
-#                             in v0.15 — without a proxy route Starlette 403s
-#                             the upgrade and the SPA retries in a tight loop.
-#
-# Auth model (matches the HTTP proxy):
-#   * Edge: our HMAC cookie via _is_authenticated. WebSocket inherits .cookies
-#     from starlette HTTPConnection so the same helper works unchanged.
-#   * Upstream: the SPA puts its credential in the WS URL (a single-use
-#     ?ticket= when hermes' sign-in gate is on, else the session token
-#     _ungated_token_script() hands the page), so we just forward path + query
-#     verbatim.
-PROXIED_WS_PATHS = ("/api/pty", "/api/ws", "/api/events", "/api/console", "/api/plugins/*")
+# Auth: our cookie at the edge plus our own same-origin check
+# (_browser_same_origin). Upstream, the Webapp presents a single-use ticket in
+# Sec-WebSocket-Protocol (hermes-gateway-v1 + hermes-gateway-ticket.<t>; plugin
+# sockets hermes-plugin-v1; a ticket in the query string is refused), so the
+# requested subprotocols are forwarded and the one Hermes selects is echoed back.
+# Neither Origin nor cookies go upstream: the ticket is the credential, and
+# Hermes accepts a socket without Origin (ws_host_origin_reason) where a custom
+# domain's or a local run's Origin would not match its public URL.
+PROXIED_WS_PATHS = (
+    "/api/ws", "/api/host-terminal", "/api/audio/speak-stream", "/api/audio/transcribe-stream",
+    "/api/display/ws", "/api/relay/{relay_id}/{path:path}", "/api/plugins/{path:path}",
+)
 
-# Mirrors hermes' own ws_max_size (v2026.8.3, web_server.py:362) so this proxy
-# is never the narrow end. Our hops default lower — 1 MiB inbound from hermes,
-# 16 MiB from the browser — and an oversized frame just closes the socket, so
-# Chat/PTY vanishes mid-message with nothing in the logs. Same "both ends must
-# agree" trap as the keepalive pairing below. A cap, not a preallocation.
+# Mirrors hermes' own ws_max_size (v2026.8.3, web_server.py) so this proxy is
+# never the narrow end. Our hops default lower — 1 MiB inbound from hermes, 16
+# MiB from the browser — and an oversized frame just closes the socket, so a
+# chat or terminal vanishes mid-message with nothing in the logs. Same "both
+# ends must agree" trap as the keepalive pairing below. A cap, not a
+# preallocation.
 HERMES_WS_MAX_BYTES = 384 * 1024 * 1024
 
 # RFC 6455 reserves 1005/1006/1015 for local reporting; an endpoint must never
-# put them on the wire. Uvicorn sends 1012 while the dashboard shuts down for a
-# service restart. The v2026.9.x SPA treated a clean 1012 as a finished Chat;
-# v0.23.4's events/sidecar clients reconnect on 1012 too (web/src/lib/
-# events-reconnect.ts), but a PTY tab still only resumes on 1001/1006, and an
-# already-open page may be the older bundle until reloaded. Normalizing all of
-# these restart/abrupt-loss cases to 1001 (server going away) is correct for
-# every version. Valid application codes such as 4410 (PTY exited) still pass
-# through unchanged.
+# put them on the wire. Uvicorn sends 1012 while the gateway shuts down for a
+# restart. Normalizing these restart/abrupt-loss cases to 1001 (server going
+# away) makes every client reconnect; application codes (4xxx) pass through.
 _WS_CLOSE_CODES_REQUIRING_BROWSER_RECONNECT = frozenset({1005, 1006, 1012, 1015})
 
 
@@ -4297,85 +4004,59 @@ async def _ws_pump_upstream_to_client(
 
 
 async def ws_proxy(websocket: WebSocket) -> None:
-    """Reverse-proxy a single WebSocket from browser → hermes dashboard.
+    """Reverse-proxy one WebSocket from the browser to Hermes' Webapp.
 
-    Order matters: connect upstream BEFORE accepting the client. If hermes
-    is wedged or rejects the upgrade, we close the client with a meaningful
-    code instead of accepting and then dropping silently.
-
-    Connection lifecycle:
-      1. Verify edge cookie auth → 4401 close on failure
-      2. Open upstream WS with bounded open_timeout → 1011 on failure
-      3. Accept client
-      4. Spawn two pump tasks (bidirectional byte forwarding)
-      5. When either direction ends (client navigates away, upstream PTY
-         exits, etc.), cancel the other task and close both sockets
+    Connect upstream BEFORE accepting the client, so a refused or wedged
+    upstream closes the browser's socket with a meaningful code instead of an
+    accept-then-drop. Then pump both ways until either side ends.
     """
     if preparation["state"] != "ready":
         await websocket.close(code=1013)
         return
-    # 1. Edge auth.
     if not _is_authenticated(websocket):
-        # Close before accept — browser sees the handshake fail (expected
-        # for unauthenticated calls).
         await websocket.close(code=4401)
         return
+    if not _browser_same_origin(websocket):
+        print(f"[ws-proxy] refused a cross-origin socket for {websocket.url.path}", flush=True)
+        await websocket.close(code=4403)
+        return
 
-    # 2. Build upstream URL preserving the SPA's path + query (the query
-    #    contains the hermes session token + channel id).
     path = websocket.url.path
-    qs = websocket.url.query
-    upstream_url = f"ws://{HERMES_DASHBOARD_HOST}:{HERMES_DASHBOARD_PORT}{path}"
-    if qs:
-        upstream_url = f"{upstream_url}?{qs}"
+    upstream_url = f"ws://{managed_settings.WEBAPP_HOST}:{managed_settings.WEBAPP_PORT}{path}"
+    if websocket.url.query:
+        upstream_url = f"{upstream_url}?{websocket.url.query}"
+    subprotocols = list(websocket.scope.get("subprotocols") or ())
 
     try:
         upstream = await websockets.connect(
             upstream_url,
             open_timeout=5,
-            # No keepalive on the loopback hop. hermes v2026.7.20 disabled its
-            # own side for a loopback bind (uvicorn ws_ping_interval/timeout
-            # went 30s/60s -> None/None) because a GIL-bound agent turn can
-            # stall its event loop for minutes, and the ping then kills a
-            # healthy socket. It reasoned "loopback means no proxy in front" —
-            # but we ARE that proxy, so leaving the websockets client on its
-            # 20s/20s default would re-create the bug hermes just fixed: a long
-            # tool call drops Chat/sidecar mid-turn. Liveness is unaffected — a
-            # dead hermes closes the socket for real (ConnectionClosed in the
-            # pumps), and the browser-facing hop keeps uvicorn's own ping.
+            subprotocols=subprotocols or None,
+            # No keepalive on the loopback hop: Hermes disables its own pings on
+            # a loopback bind because a long agent turn can stall its event
+            # loop, and a ping would then kill a healthy socket. A dead Hermes
+            # still closes the socket for real; the browser-facing hop keeps
+            # uvicorn's ping.
             ping_interval=None,
             ping_timeout=None,
-            # hermes -> us leg: the narrower hop, 1 MiB by default.
             max_size=HERMES_WS_MAX_BYTES,
-            # websockets >= 15 honours HTTP(S)_PROXY by default (proxy=True);
-            # this hop is loopback and must never leave the container.
+            # websockets >= 15 honours HTTP(S)_PROXY by default; this hop is
+            # loopback and must never leave the container.
             proxy=None,
-            # Loopback: per-message deflate only burns CPU on PTY/Chat frames.
             compression=None,
-            # Don't forward client cookies/headers — hermes WS auth is
-            # purely token-based via the URL, and forwarding random
-            # headers risks future upstream surprises.
         )
     except (asyncio.TimeoutError, OSError, websockets.exceptions.WebSocketException) as e:
-        # Hermes dashboard down, restarting, or rejected the upgrade
-        # (e.g. bad/missing session token).
+        # Hermes restarting, or the upgrade refused (a spent or missing ticket).
         print(f"[ws-proxy] upstream connect failed for {path}: {e!r}", flush=True)
-        # 1011 = internal error; client SPA will surface a generic close.
         await websocket.close(code=1011)
         return
 
-    # 3. Both sides ready — accept and start pumping.
-    await websocket.accept()
+    await websocket.accept(subprotocol=upstream.subprotocol)
 
     pump_in = asyncio.create_task(_ws_pump_client_to_upstream(websocket, upstream))
     pump_out = asyncio.create_task(_ws_pump_upstream_to_client(upstream, websocket))
-
     try:
-        # First side to finish wins; cancel the other.
-        done, pending = await asyncio.wait(
-            (pump_in, pump_out),
-            return_when=asyncio.FIRST_COMPLETED,
-        )
+        done, pending = await asyncio.wait((pump_in, pump_out), return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()
             try:
@@ -4383,11 +4064,6 @@ async def ws_proxy(websocket: WebSocket) -> None:
             except (asyncio.CancelledError, Exception):
                 pass
     finally:
-        # websockets.connect() outside `async with` doesn't auto-close;
-        # do it explicitly. Preserve a meaningful upstream close for the SPA:
-        # in particular, dashboard shutdown is 1012 (or sometimes local 1006),
-        # both mapped to 1001 so the browser reconnects instead of treating the
-        # Chat session as intentionally finished.
         upstream_close_code = getattr(upstream, "close_code", None)
         try:
             await upstream.close()
@@ -4423,7 +4099,6 @@ routes = [
     Route("/setup/api/status",                  api_status),
     Route("/setup/api/hermes/overview",         api_hermes_overview),
     Route("/setup/api/preparation/retry",       api_preparation_retry, methods=["POST"]),
-    Route("/setup/api/dependencies/apply",      api_dependencies_apply, methods=["POST"]),
     Route("/setup/api/logs",                    api_logs),
     Route("/setup/api/gateway/start",           api_gw_start,        methods=["POST"]),
     Route("/setup/api/gateway/stop",            api_gw_stop,         methods=["POST"]),
@@ -4449,29 +4124,11 @@ routes = [
     # /setup/* typos return a real 404 — not a silent proxy fallthrough.
     Route("/setup/{path:path}",                 route_setup_404,     methods=ANY_METHOD),
 
-    # Reverse-proxy hermes's dashboard WebSockets (Chat tab + sidecar).
-    # WebSocketRoute is matched independently of HTTP routes, so order
-    # relative to the catch-all HTTP `Route("/{path:path}", ...)` below
-    # doesn't matter — but listing them as a group keeps the surface
-    # area auditable. Only paths in PROXIED_WS_PATHS are forwarded;
-    # /api/pub is intentionally omitted (not under /api/plugins/, so the
-    # prefix route below does not match it).
-    WebSocketRoute("/api/pty",                  ws_proxy),
-    WebSocketRoute("/api/ws",                   ws_proxy),
-    WebSocketRoute("/api/events",               ws_proxy),
-    # Hermes Console modal, new in v2026.7.20 (hermes_cli/web_server.py's
-    # @app.websocket("/api/console")). Fail-closed list, so it 403s at our edge
-    # until listed here — see the PROXIED_WS_PATHS block above.
-    WebSocketRoute("/api/console",              ws_proxy),
-    # Plugin-contributed sockets, mounted by hermes under /api/plugins/<name>/
-    # (e.g. kanban's /api/plugins/kanban/events). Prefix-matched so new plugin
-    # WS endpoints in future hermes releases proxy without re-touching this list.
-    WebSocketRoute("/api/plugins/{path:path}",  ws_proxy),
+    # Hermes' Webapp sockets: only the PROXIED_WS_PATHS allowlist is forwarded.
+    *(WebSocketRoute(path, ws_proxy) for path in PROXIED_WS_PATHS),
 
-    # Root: redirect to /setup if unconfigured, otherwise proxy the dashboard.
+    # Root and everything else: Hermes' Webapp.
     Route("/",                                  route_root,          methods=ANY_METHOD),
-
-    # Catch-all: everything else proxies to the Hermes dashboard subprocess.
     Route("/{path:path}",                       route_proxy,         methods=ANY_METHOD),
 ]
 
@@ -4491,7 +4148,6 @@ if __name__ == "__main__":
 
     def _shutdown():
         loop.create_task(gw.stop())
-        loop.create_task(dash.stop())
         server.should_exit = True
 
     for sig in (signal.SIGTERM, signal.SIGINT):

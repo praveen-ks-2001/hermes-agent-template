@@ -61,7 +61,7 @@ class StorageStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("gateway_pid", payload)
         self.assertNotIn("hermes_home", payload)
         args, kwargs = self.client.request.await_args
-        self.assertEqual(args, ("GET", f"{self.server.HERMES_DASHBOARD_URL}/api/status"))
+        self.assertEqual(args, ("GET", f"{self.server.HERMES_WEBAPP_URL}/api/status"))
         # Through the one Hermes API client: signed-in owner, HTTPS cookie shape.
         self.assertEqual(kwargs["headers"]["x-forwarded-proto"], "https")
         self.assertLessEqual(kwargs["timeout"].read, 3.0)

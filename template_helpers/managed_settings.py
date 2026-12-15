@@ -62,8 +62,10 @@ def render(url: str) -> str:
     ))
 
 
-def write(url: str, directory: Path = MANAGED_DIR) -> Path:
-    """Atomically (re)write ``<directory>/config.yaml``: directory 0755, file 0644, as the docs prescribe."""
+def write(url: str, directory: Path | None = None) -> Path:
+    """Atomically (re)write ``<directory>/config.yaml`` (default MANAGED_DIR): directory 0755, file 0644,
+    as the docs prescribe."""
+    directory = MANAGED_DIR if directory is None else directory
     directory.mkdir(parents=True, exist_ok=True)
     directory.chmod(0o755)
     target = directory / "config.yaml"
