@@ -21,6 +21,7 @@ release.
 - WhatsApp now pairs from Hermes' terminal (top-right ⌄ menu → Terminal, run `hermes whatsapp`). Its helper is pre-installed, so pairing, and the first connection after a redeploy, no longer wait minutes for a download.
 
 ### Improvements
+- The first start of this release takes an automatic backup of your data before anything changes, like a Hermes upgrade does; download it from Backup & Restore if you may want to go back. Redeploying the same release never takes a second one.
 - AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup's forms did. Setup's first page became an Overview showing what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.
 - Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.
 - Reset settings sets Hermes' settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.

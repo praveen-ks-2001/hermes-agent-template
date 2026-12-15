@@ -78,6 +78,21 @@ ENV_FILE = Path(HERMES_HOME) / ".env"
 # so this always reflects what actually got built rather than a hardcoded
 # string that would go stale — or worse, misreport after a deliberate rollback.
 HERMES_VERSION = os.environ.get("HERMES_REF", "").strip()
+# The automatic pre-upgrade backup runs the first time a volume meets a new
+# DATA_RELEASE (template_helpers/pre_upgrade_backup.py compares it with the
+# release that last prepared the volume). Every Hermes bump changes it; raise
+# TEMPLATE_DATA_VERSION in a template-only release that changes how user data
+# is stored or read, so that release takes one too, and never otherwise: a
+# redeploy of the same release finds its own marker and takes no second backup.
+#   2 = v1.0.3/2, Hermes' Webapp replaces the dashboard.
+TEMPLATE_DATA_VERSION = 2
+DATA_RELEASE = f"{HERMES_VERSION}-d{TEMPLATE_DATA_VERSION}" if HERMES_VERSION else ""
+_DATA_SUFFIX_RE = re.compile(r"-d\d+$")
+
+
+def _display_release(value: object) -> object:
+    """A DATA_RELEASE as users know it: the Hermes version."""
+    return _DATA_SUFFIX_RE.sub("", value) if isinstance(value, str) else value
 
 # v0.23.4 added pluggable config backends (hermes_cli/config_backend.py). A
 # HERMES_CONFIG_BACKEND Railway variable naming anything but the file backend
@@ -3163,7 +3178,8 @@ async def api_backup_pre_upgrade(request: Request) -> Response:
     archive = _pre_upgrade_archive()
     keys = ("status", "to", "from", "started_at", "finished_at", "size", "files", "databases",
             "missing_databases", "warnings", "reason", "needed_bytes", "free_bytes")
-    return JSONResponse({"backup": {**{k: record.get(k) for k in keys},
+    return JSONResponse({"backup": {**{k: _display_release(record.get(k)) if k in ("to", "from") else record.get(k)
+                                       for k in keys},
                                     "available": archive is not None,
                                     "name": archive.name if archive else None}})
 
@@ -3858,12 +3874,12 @@ PRE_UPGRADE_SCRIPT = Path(__file__).parent / "template_helpers" / "pre_upgrade_b
 
 
 async def _run_pre_upgrade_backup() -> None:
-    if not HERMES_VERSION:
+    if not DATA_RELEASE:
         return
     preparation.update(state="running", phase="pre_upgrade_backup",
                        message="Checking whether an automatic pre-upgrade backup is needed…")
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", "-S", str(PRE_UPGRADE_SCRIPT), "--home", HERMES_HOME, "--target", HERMES_VERSION,
+        sys.executable, "-I", "-S", str(PRE_UPGRADE_SCRIPT), "--home", HERMES_HOME, "--target", DATA_RELEASE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
     )
 
@@ -3893,7 +3909,7 @@ def _pre_upgrade_warning() -> str | None:
     """A Setup warning when this upgrade's automatic backup is missing or partial."""
     from template_helpers.pre_upgrade_backup import read_record
     record = read_record(HERMES_HOME)
-    if not record or record.get("to") != HERMES_VERSION:
+    if not record or record.get("to") != DATA_RELEASE:
         return None
     status = record.get("status")
     if status == "skipped":
@@ -3935,10 +3951,10 @@ async def _initialize_hermes(mode: str = "startup"):
                 _sanitize_env_file()
                 if not await _prepare_hermes(mode):
                     return
-                if HERMES_VERSION:
+                if DATA_RELEASE:
                     from template_helpers.pre_upgrade_backup import mark_prepared
                     try:
-                        mark_prepared(HERMES_HOME, HERMES_VERSION)
+                        mark_prepared(HERMES_HOME, DATA_RELEASE)
                     except OSError as exc:
                         print(f"[pre-upgrade-backup] could not record the prepared release: {exc}", flush=True)
                 if warning := _pre_upgrade_warning():
