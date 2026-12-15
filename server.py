@@ -1011,6 +1011,18 @@ class Gateway:
         # itself so that delayed drain cannot charge a planned SIGTERM as a
         # crash. Weak references avoid retaining an already-drained old child.
         self._planned_stops = WeakSet()
+        # Processes whose Webapp answered at least once (_webapp_health_watcher).
+        # Their exit 75 is a restart Hermes asked for (Settings ▸ System ▸
+        # Restart, /restart), not a crash; one that never served may be Hermes'
+        # own startup watchdog (exit 75 after 300 s without a live event loop),
+        # which the crash-loop guard must keep counting.
+        self._served = WeakSet()
+        # Hermes' pages, as the health watcher last saw them: "starting",
+        # "serving", "unavailable" (the gateway runs but its Webapp does not
+        # answer: Hermes keeps the bots running and falls back to a private
+        # listener when the Webapp cannot start, with one log line), or None
+        # while no gateway runs.
+        self.webapp_state: str | None = None
         # Monotonic timestamps of recent unexpected exits (crash-loop guard).
         self._recent_exits: list[float] = []
         # Slow-loop guard: consecutive short-lived exits, and when the last one
@@ -1192,6 +1204,16 @@ class Gateway:
             self.logs.append(msg)
             print(msg, flush=True)
             return
+        if rc == 75 and proc in self._served:
+            # A restart Hermes asked for (its Restart button, /restart) from a
+            # gateway that was up and serving: bring it straight back, outside
+            # the crash-loop budget.
+            self.state = "starting"
+            msg = "[gateway] Hermes asked for a restart (exit 75) — restarting"
+            self.logs.append(msg)
+            print(msg, flush=True)
+            asyncio.create_task(self._restart_requested(proc.pid))
+            return
         # Unexpected exit: in-band `/restart` (exit 75), a crash, or an OOM kill.
         # On Railway nothing else brings the gateway back, so we supervise it.
         self.state = "error"
@@ -1247,6 +1269,14 @@ class Gateway:
         # a live gateway's lock.
         self._clear_stale_pidfile(dead_pid)
         self._warn_if_replace_refused()
+        self.restarts += 1
+        await self.start(reset_budget=False)
+
+    async def _restart_requested(self, dead_pid: int | None) -> None:
+        if self._stopping or (self.proc and self.proc.returncode is None):
+            return  # a Stop, Reset or manual Start already decided
+        self._exit_chain = 0
+        self._clear_stale_pidfile(dead_pid)
         self.restarts += 1
         await self.start(reset_budget=False)
 
@@ -1317,6 +1347,7 @@ class Gateway:
             # A gateway this supervisor did not start currently holds the root
             # pid record (see _stray_gateway_watcher); None when there is none.
             "foreign_pid": self.foreign_pid,
+            "webapp": self.webapp_state if self.proc and self.proc.returncode is None else None,
         }
 
     foreign_pid: int | None = None
@@ -1327,6 +1358,50 @@ cfg_lock = asyncio.Lock()
 lifecycle_lock = asyncio.Lock()
 
 STRAY_GATEWAY_POLL_S = 10.0
+WEBAPP_HEALTH_POLL_S = 5.0
+# How long a fresh gateway may take before its Webapp answers. Hermes binds it
+# within seconds but only reports ready after MCP discovery (up to 120 s) and
+# its warm-up gate (~20 s).
+WEBAPP_START_GRACE_S = 180.0
+
+
+async def _check_webapp_health() -> None:
+    """One pass of the Webapp health watcher (see Gateway.webapp_state)."""
+    proc = gw.proc
+    if proc is None or proc.returncode is not None:
+        gw.webapp_state = None
+        return
+    try:
+        response = await get_http_client().get(f"{HERMES_WEBAPP_URL}/api/health",
+                                                timeout=httpx.Timeout(3.0, connect=1.0))
+        answering = response.status_code == 200
+    except httpx.RequestError:
+        answering = False
+    if answering:
+        gw._served.add(proc)
+        gw.webapp_state = "serving"
+        return
+    started = gw._started_monotonic or time.monotonic()
+    if proc not in gw._served and time.monotonic() - started < WEBAPP_START_GRACE_S:
+        gw.webapp_state = "starting"
+        return
+    if gw.webapp_state != "unavailable":
+        msg = ("[gateway] Hermes is running but its pages are not answering. The Logs panel "
+               "names the reason; Restart usually fixes it.")
+        gw.logs.append(msg)
+        print(msg, flush=True)
+    gw.webapp_state = "unavailable"
+
+
+async def _webapp_health_watcher() -> None:
+    while True:
+        await asyncio.sleep(WEBAPP_HEALTH_POLL_S)
+        try:
+            await _check_webapp_health()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the watcher must never die quietly
+            print(f"[gateway] Webapp health check failed: {exc!r}", flush=True)
 
 
 async def _reconcile_stray_gateway() -> None:
@@ -1694,6 +1769,9 @@ async def _read_hermes_overview() -> dict:
             hermes_api("GET", "/api/messaging/platforms", timeout=10.0),
         )
     except httpx.RequestError:
+        if gw.webapp_state == "unavailable":
+            return {"available": False, "reason": "Hermes is running, but its pages are not answering. "
+                                                  "Check Logs; Restart usually fixes it."}
         return {"available": False, "reason": "Hermes is not running or still starting."}
     if options.status_code != 200 or platforms.status_code != 200:
         print(f"[overview] Hermes answered {options.status_code}/{platforms.status_code}", flush=True)
@@ -3607,8 +3685,10 @@ def _hermes_unavailable(request: Request) -> Response:
     """What the browser gets while the Webapp is not answering: our page or a
     JSON error, never a raw proxy failure. A starting or restarting Hermes
     gets a page that reloads itself; a stopped or failed one points at /setup."""
-    state = gw.status().get("state")
-    coming = state in ("starting", "running", "error") or preparation["state"] == "running"
+    status = gw.status()
+    state = status.get("state")
+    coming = (state in ("starting", "running", "error") or preparation["state"] == "running") \
+        and status.get("webapp") != "unavailable"
     if "text/html" not in request.headers.get("accept", "").lower():
         return JSONResponse({"error": "hermes_unavailable", "state": state,
                              "detail": "Hermes is starting." if coming else "Hermes is not running."},
@@ -3616,6 +3696,10 @@ def _hermes_unavailable(request: Request) -> Response:
     if coming:
         page = _hermes_page("Hermes is starting…", "Hermes is starting…",
                             "<p>This page reloads by itself in a few seconds.</p>", refresh_s=4)
+    elif status.get("webapp") == "unavailable":
+        page = _hermes_page("Hermes' pages are not answering", "Hermes' pages are not answering",
+                            "<p>Hermes is running, but its pages did not start. Check Logs on the admin "
+                            "page for the reason; Restart usually fixes it.</p>")
     else:
         page = _hermes_page("Hermes is stopped", "Hermes is not running",
                             "<p>Start it from the admin page (Status), or check Logs for why it stopped.</p>")
@@ -3886,12 +3970,13 @@ async def lifespan(app):
               f"Hermes' pages will be unavailable", flush=True)
     preparation.update(state="running", phase="starting", message="Preparing Hermes…")
     _preparation_task = asyncio.create_task(_initialize_hermes())
-    watcher = asyncio.create_task(_stray_gateway_watcher())
+    watchers = [asyncio.create_task(_stray_gateway_watcher()), asyncio.create_task(_webapp_health_watcher())]
     try:
         yield
     finally:
-        watcher.cancel()
-        await asyncio.gather(watcher, return_exceptions=True)
+        for watcher in watchers:
+            watcher.cancel()
+        await asyncio.gather(*watchers, return_exceptions=True)
         if _preparation_task is not None:
             _preparation_task.cancel()
             await asyncio.gather(_preparation_task, return_exceptions=True)

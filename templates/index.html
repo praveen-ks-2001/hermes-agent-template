@@ -1260,6 +1260,18 @@
           </div>
         </div>
 
+        <!-- The gateway runs but its Webapp does not answer: Hermes keeps the bots
+             running and only logs why (Gateway.webapp_state, set by the server's
+             health watcher), so this is the one place it shows. -->
+        <div x-show="gw.webapp === 'unavailable'" x-cloak role="alert"
+             style="padding:12px 14px;margin-bottom:16px;background:rgba(248,81,73,0.09);
+                    border:1px solid rgba(248,81,73,0.35);border-radius:8px;">
+          <div style="color:var(--red);font-weight:600;font-size:13px;">Hermes is running, but its pages are not answering</div>
+          <div style="color:var(--text-dim);font-size:12px;margin-top:3px;">
+            Chat apps and scheduled jobs may still work. Check Logs for the reason; Restart usually fixes it.
+          </div>
+        </div>
+
         <div class="stat-card" style="margin-bottom:16px;padding:12px 14px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div class="stat-label" style="margin-bottom:0;color:var(--text);">Default Profile Storage</div>
@@ -1696,6 +1708,7 @@
             <li>Reset settings sets Hermes’ settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.</li>
             <li>Status shows how full the volume is.</li>
             <li>Large downloads from Hermes (exports, files) stream through instead of being held in memory first.</li>
+            <li>Status warns when Hermes is running but its pages are not answering, a state Hermes itself only logs; a restart Hermes asks for (its own Restart button, <code>/restart</code>) is no longer counted as a crash.</li>
           </ul>
           <div class="changelog-group">Bug fixes</div>
           <ul class="changelog-list">

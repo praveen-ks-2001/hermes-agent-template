@@ -26,6 +26,7 @@ release.
 - Reset settings sets Hermes' settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.
 - Status shows how full the volume is.
 - Large downloads from Hermes (exports, files) stream through instead of being held in memory first.
+- Status warns when Hermes is running but its pages are not answering, a state Hermes itself only logs; a restart Hermes asks for (its own Restart button, `/restart`) is no longer counted as a crash.
 
 ### Bug fixes
 - Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.

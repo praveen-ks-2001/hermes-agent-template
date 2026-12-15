@@ -6,6 +6,7 @@ managed settings; server.py signs in to it on the user's behalf and proxies it.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import unittest
 from pathlib import Path
@@ -269,6 +270,101 @@ class WebSocketPolicyTests(ServerFixture, unittest.TestCase):
         self.assertFalse(check(conn(host="bot.up.railway.app", origin="https://evil.example")))
         self.assertFalse(check(conn(host="bot.up.railway.app", origin="null")))
         self.assertFalse(check(conn(host="bot.up.railway.app", origin="https://bot.up.railway.app.evil.example")))
+
+
+class _Stdout:
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
+
+
+class _Proc:  # weak-referenceable, like asyncio's Process
+    def __init__(self, rc, pid=4321):
+        self.pid, self.returncode, self.stdout = pid, None, _Stdout()
+        self._rc = rc
+
+    async def wait(self):
+        self.returncode = self._rc
+        return self._rc
+
+
+class HermesLifecycleTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
+    """The Webapp lives in the gateway: its health is the gateway's to watch."""
+
+    def setUp(self):
+        super().setUp()
+        self.answers = []
+
+        async def handler(request):
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        self.server.get_http_client = lambda: self.client
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+
+    async def test_health_watcher_tells_starting_serving_and_silently_broken_apart(self):
+        gw = self.server.gw
+        await self.server._check_webapp_health()
+        self.assertIsNone(gw.webapp_state)                       # no gateway, nothing to say
+
+        gw.proc = _Proc(0)
+        gw._started_monotonic = self.server.time.monotonic()
+        self.answers = [httpx.ConnectError("not yet")]
+        await self.server._check_webapp_health()
+        self.assertEqual(gw.webapp_state, "starting")
+
+        self.answers = [httpx.Response(200)]
+        await self.server._check_webapp_health()
+        self.assertEqual(gw.webapp_state, "serving")
+        self.assertIn(gw.proc, gw._served)
+        self.assertEqual(gw.status()["webapp"], "serving")
+
+        self.answers = [httpx.ConnectError("gone"), httpx.ConnectError("still gone")]
+        await self.server._check_webapp_health()
+        await self.server._check_webapp_health()
+        self.assertEqual(gw.webapp_state, "unavailable")
+        self.assertEqual(sum("pages are not answering" in line for line in gw.logs), 1)  # said once
+
+    async def test_a_webapp_that_never_starts_is_reported_after_the_grace_period(self):
+        gw = self.server.gw
+        gw.proc = _Proc(0)
+        gw._started_monotonic = self.server.time.monotonic() - self.server.WEBAPP_START_GRACE_S - 1
+        self.answers = [httpx.Response(503)]
+        await self.server._check_webapp_health()
+        self.assertEqual(gw.webapp_state, "unavailable")
+        page = self.server._hermes_unavailable(_request("GET", "/", headers=[("accept", "text/html")]))
+        self.assertIn(b"pages are not answering", page.body)
+
+    async def test_a_restart_hermes_asks_for_is_not_a_crash(self):
+        gw = self.server.gw
+        served = _Proc(75)
+        gw.proc = served
+        gw._served.add(served)
+        gw._restart_requested = AsyncMock()
+        gw._supervise_respawn = AsyncMock()
+        await gw._drain(served)
+        await asyncio.sleep(0)
+        gw._restart_requested.assert_awaited_once_with(served.pid)
+        gw._supervise_respawn.assert_not_awaited()
+        self.assertEqual(gw._recent_exits, [])
+
+    async def test_an_exit_75_before_ever_serving_still_counts(self):
+        # Hermes' startup watchdog exits 75 after 300 s without a live event loop.
+        gw = self.server.gw
+        stuck = _Proc(75)
+        gw.proc = stuck
+        gw._restart_requested = AsyncMock()
+        gw._supervise_respawn = AsyncMock()
+        await gw._drain(stuck)
+        await asyncio.sleep(0)
+        gw._supervise_respawn.assert_awaited_once()
+        gw._restart_requested.assert_not_awaited()
 
 
 class GuardTests(ServerFixture, unittest.TestCase):
