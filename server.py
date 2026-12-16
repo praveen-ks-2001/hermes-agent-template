@@ -78,6 +78,11 @@ ENV_FILE = Path(HERMES_HOME) / ".env"
 # so this always reflects what actually got built rather than a hardcoded
 # string that would go stale — or worse, misreport after a deliberate rollback.
 HERMES_VERSION = os.environ.get("HERMES_REF", "").strip()
+# This template release, shown on /setup next to the Hermes version. Raise it in
+# every release with the newest What's New / CHANGELOG entry: deployments track
+# `main` or a release branch, and neither name says which release the code is
+# (tests/test_setup_page.py fails when the three disagree).
+TEMPLATE_RELEASE = "release/v1.0.3/2"
 # The automatic pre-upgrade backup runs the first time a volume meets a new
 # DATA_RELEASE (template_helpers/pre_upgrade_backup.py compares it with the
 # release that last prepared the volume). Every Hermes bump changes it; raise
@@ -834,39 +839,36 @@ def guard(request: Request) -> Response | None:
 LOGIN_PAGE_HTML = """<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hermes Agent — Sign in</title>
+<title>Sign in to Railway setup</title>
+<link rel="icon" href="/setup/assets/hermes.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#0d0f14;color:#c9d1d9;font-family:'IBM Plex Sans',sans-serif;
+body{background:#0d0f14;color:#e6e9ef;font:15px/1.6 'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',sans-serif;
   min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-.card{background:#14181f;border:1px solid #252d3d;border-radius:12px;padding:36px 32px;width:100%;max-width:380px;
-  box-shadow:0 20px 40px rgba(0,0,0,0.4)}
-.brand{text-align:center;margin-bottom:28px}
-.brand-logo{display:inline-flex;align-items:center;gap:10px;font-family:'IBM Plex Mono',monospace;font-weight:600;font-size:18px;color:#6272ff}
-.brand-logo span{color:#6b7688;font-weight:400}
-.brand-sub{font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b7688;margin-top:8px;letter-spacing:1.5px;text-transform:uppercase}
-label{display:block;font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6b7688;
-  letter-spacing:0.05em;text-transform:uppercase;margin-bottom:6px;margin-top:16px}
-input{width:100%;background:#0d0f14;border:1px solid #252d3d;border-radius:6px;color:#c9d1d9;
-  font-family:'IBM Plex Mono',monospace;font-size:13px;padding:9px 11px;outline:none;transition:border-color .15s}
+.card{background:#12161d;border:1px solid #222a37;border-radius:12px;padding:32px 28px;width:100%;max-width:380px}
+.brand{display:flex;align-items:center;gap:12px}
+.brand img{width:36px;height:36px;border-radius:9px}
+.brand-name{font-weight:600;font-size:19px}
+.sub{color:#9aa3b2;margin:8px 0 20px;font-size:14.5px}
+label{display:block;font-size:13.5px;color:#9aa3b2;margin:14px 0 6px}
+input{width:100%;background:#0d0f14;border:1px solid #2d3648;border-radius:8px;color:#e6e9ef;
+  font:inherit;padding:9px 12px;outline:none;transition:border-color .15s}
 input:focus{border-color:#6272ff}
-button{width:100%;margin-top:24px;background:#6272ff;border:1px solid #6272ff;border-radius:6px;color:#fff;
-  font-family:'IBM Plex Mono',monospace;font-size:13px;font-weight:500;padding:10px;cursor:pointer;
-  transition:background .15s,border-color .15s}
-button:hover{background:#7b8fff;border-color:#7b8fff}
-.err{background:rgba(248,81,73,0.08);border:1px solid rgba(248,81,73,0.3);border-radius:6px;
-  color:#f85149;font-family:'IBM Plex Mono',monospace;font-size:12px;padding:8px 12px;margin-bottom:14px;text-align:center}
-.footnote{margin-top:18px;font-family:'IBM Plex Mono',monospace;font-size:10px;color:#6b7688;text-align:center;line-height:1.6}
+button{width:100%;margin-top:22px;height:40px;background:#6272ff;border:0;border-radius:8px;color:#fff;
+  font:inherit;font-weight:500;cursor:pointer;transition:background .15s}
+button:hover{background:#5466f7}
+.err{background:rgba(248,81,73,0.09);border:1px solid rgba(248,81,73,0.32);border-radius:8px;
+  color:#f85149;font-size:14px;padding:9px 12px;margin-bottom:4px}
+.footnote{margin-top:18px;font-size:13px;color:#7d8699;line-height:1.6}
+.footnote code{font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#9aa3b2}
 </style></head>
 <body>
 <div class="card">
-  <div class="brand">
-    <div class="brand-logo">hermes<span>/admin</span></div>
-    <div class="brand-sub">Sign in to continue</div>
-  </div>
+  <div class="brand"><img src="/setup/assets/hermes.png" alt=""><span class="brand-name">Railway setup</span></div>
+  <p class="sub">Sign in to manage your Hermes.</p>
   __ERROR__
   <form method="POST" action="/setup/login">
     <input type="hidden" name="returnTo" value="__RETURN_TO__">
@@ -876,7 +878,7 @@ button:hover{background:#7b8fff;border-color:#7b8fff}
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <button type="submit">Sign in</button>
   </form>
-  <p class="footnote">Credentials are the <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code><br>Railway service variables.</p>
+  <p class="footnote">They are the <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code> variables of your Railway service.</p>
 </div>
 </body></html>"""
 
@@ -977,13 +979,31 @@ RESPAWN_MAX_CHAIN      = 8      # give up after this many chained short-lived ex
 REPLACE_REFUSED_MARKER = "Refusing --replace"
 
 
+class LogBuffer(deque):
+    """The Logs panel's ring buffer. Lines stay plain strings (the supervisor
+    matches exit text in them); a parallel deque records which lines are
+    Hermes' own output, so /setup can tell them apart from the template's."""
+
+    def __init__(self, maxlen: int):
+        super().__init__(maxlen=maxlen)
+        self.from_hermes: deque[bool] = deque(maxlen=maxlen)
+
+    def append(self, line: str, *, hermes: bool = False) -> None:
+        super().append(line)
+        self.from_hermes.append(hermes)
+
+    def clear(self) -> None:
+        super().clear()
+        self.from_hermes.clear()
+
+
 class Gateway:
     def __init__(self):
         from weakref import WeakSet
 
         self.proc: asyncio.subprocess.Process | None = None
         self.state = "stopped"
-        self.logs: deque[str] = deque(maxlen=500)
+        self.logs = LogBuffer(maxlen=500)
         self.started_at: float | None = None
         self.restarts = 0
         # True while a deliberate stop()/restart()/reset is in flight, so the
@@ -1136,7 +1156,7 @@ class Gateway:
         assert proc.stdout
         async for raw in proc.stdout:
             line = ANSI_ESCAPE.sub("", raw.decode(errors="replace").rstrip())
-            self.logs.append(line)
+            self.logs.append(line, hermes=True)
         # Pipe EOF can arrive before asyncio has published returncode. Wait for
         # the process verdict so a native stop (exit 0) is not mistaken
         # for an unexpected exit and immediately respawned.
@@ -1706,6 +1726,7 @@ def _email_authserv_missing() -> list[str]:
 async def api_status(request: Request):
     if err := guard(request): return err
     return JSONResponse({"gateway": gw.status(), "hermes_version": HERMES_VERSION,
+                         "template_release": TEMPLATE_RELEASE,
                          "storage": await _hermes_storage_status(),
                          "disk": _volume_usage(),
                          "preparation": preparation,
@@ -1839,7 +1860,11 @@ async def api_estop_resume(request: Request):
 
 async def api_logs(request: Request):
     if err := guard(request): return err
-    return JSONResponse({"lines": list(gw.logs)})
+    lines = list(gw.logs)
+    flags = list(getattr(gw.logs, "from_hermes", ()))
+    # Logs marks each line as Hermes' own output or the template's.
+    sources = ["hermes" if flag else "setup" for flag in flags] if len(flags) == len(lines) else []
+    return JSONResponse({"lines": lines, "sources": sources})
 
 
 async def api_gw_start(request: Request):
@@ -3661,22 +3686,22 @@ def _hermes_page(title: str, heading: str, body: str, *, refresh_s: int | None =
     meta = f'<meta http-equiv="refresh" content="{refresh_s}">' if refresh_s else ""
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-{meta}<title>{title}</title>
-<style>body{{background:#0d0f14;color:#c9d1d9;font-family:ui-monospace,Menlo,monospace;
+{meta}<title>{title}</title><link rel="icon" href="/setup/assets/hermes.png">
+<style>body{{background:#0d0f14;color:#e6e9ef;font-family:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',sans-serif;
 display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}}
-.card{{max-width:480px;padding:32px;border:1px solid #252d3d;border-radius:12px;background:#14181f;text-align:center}}
-h1{{font-size:16px;color:#d29922;margin:0 0 12px;font-weight:600}}
-p{{font-size:13px;color:#6b7688;line-height:1.6;margin:0 0 16px}}
-a{{color:#6272ff;text-decoration:none;border:1px solid #252d3d;border-radius:6px;padding:7px 14px;font-size:12px;display:inline-block}}
-a:hover{{border-color:#6272ff}}</style></head>
-<body><div class="card"><h1>{heading}</h1>{body}<a href="/setup">Open the admin page</a></div></body></html>"""
+.card{{max-width:440px;padding:32px;border:1px solid #222a37;border-radius:12px;background:#12161d;text-align:center}}
+img{{width:44px;height:44px;border-radius:10px;margin:0 0 14px}}
+h1{{font-size:19px;line-height:1.3;margin:0 0 10px;font-weight:600}}
+p{{font-size:14.5px;color:#9aa3b2;line-height:1.6;margin:0 0 18px}}
+a{{display:inline-block;color:#fff;background:#6272ff;text-decoration:none;border-radius:8px;padding:8px 16px;font-size:14px;font-weight:500}}
+a:hover{{background:#5466f7}}</style></head>
+<body><div class="card"><img src="/setup/assets/hermes.png" alt=""><h1>{heading}</h1>{body}<a href="/setup">Open Railway setup</a></div></body></html>"""
 
 
 HERMES_AUTH_FAILED_HTML = _hermes_page(
-    "Hermes sign-in failed", "⚠ Could not sign in to Hermes",
-    "<p>The admin page is fine; only Hermes rejected the template's sign-in.</p>"
-    "<p>This usually means the admin password changed after Hermes started. "
-    "Restart Hermes from Status, or redeploy.</p>")
+    "Hermes sign-in failed", "Could not sign in to Hermes",
+    "<p>Railway setup is fine; only Hermes rejected the template's sign-in. This usually means the "
+    "admin password changed after Hermes started. Restart Hermes from Railway setup, or redeploy.</p>")
 
 
 # What the browser and API clients are told while the Webapp cannot answer:
@@ -3687,11 +3712,11 @@ _UNAVAILABLE_COPY = {
                  "<p>This page reloads by itself in a few seconds.</p>",
                  "Hermes is starting."),
     "unavailable": ("Hermes' pages are not answering",
-                    "<p>Hermes is running, but its pages did not start. Check Logs on the admin "
-                    "page for the reason; Restart usually fixes it.</p>",
+                    "<p>Hermes is running, but its pages did not start. Check Logs in Railway setup "
+                    "for the reason; Restart usually fixes it.</p>",
                     "Hermes is running, but its pages are not answering. Check Logs; Restart usually fixes it."),
     "stopped": ("Hermes is not running",
-                "<p>Start it from the admin page (Status), or check Logs for why it stopped.</p>",
+                "<p>Start it from Railway setup, or check Logs there for why it stopped.</p>",
                 "Hermes is not running."),
 }
 
@@ -3717,6 +3742,54 @@ def _hermes_unavailable(request: Request) -> Response:
                         status_code=503)
 
 
+# Files /setup serves itself from templates/assets: the Hermes logo, the Heimdall
+# credit icon and the script that adds a Setup item to Hermes' menu. Public like
+# any static file (the sign-in page shows the logo before anyone signs in), and a
+# fixed list, so nothing else under templates/ is reachable.
+SETUP_ASSETS_DIR = Path(__file__).parent / "templates" / "assets"
+SETUP_ASSETS = {"hermes.png": "image/png", "heimdall.svg": "image/svg+xml",
+                "hermes-link.js": "text/javascript; charset=utf-8"}
+
+
+async def route_setup_asset(request: Request) -> Response:
+    media_type = SETUP_ASSETS.get(request.path_params["name"])
+    if media_type is None:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    return FileResponse(SETUP_ASSETS_DIR / request.path_params["name"], media_type=media_type,
+                        headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"})
+
+
+# Hermes' Webapp has no way to add a link of our own, so the proxy adds one
+# same-origin script to the Webapp's page, and the script puts a "Setup" item
+# in Hermes' menu (templates/assets/hermes-link.js). Its CSP allows script-src
+# 'self' and blocks inline code, hence a file. Only the app shell (the page
+# holding Hermes' #root) is touched: handoff pages carry a nonce-only policy.
+WEBAPP_SHELL_MARKER = b'<div id="root"'
+WEBAPP_SHELL_MAX_BYTES = 512 * 1024
+SETUP_LINK_SCRIPT = (f'<script src="/setup/assets/hermes-link.js?v={TEMPLATE_RELEASE.replace("/", "-")}" '
+                     'defer></script>').encode()
+
+
+def _is_document_request(request: Request) -> bool:
+    return request.method == "GET" and "text/html" in request.headers.get("accept", "").lower()
+
+
+def _with_setup_link(html: bytes) -> bytes | None:
+    """The Webapp's page with the Setup-link script added, or None to leave it as it is."""
+    if WEBAPP_SHELL_MARKER not in html or b"/setup/assets/hermes-link.js" in html:
+        return None
+    head_end = html.find(b"</head>")
+    if head_end < 0:
+        return None
+    return html[:head_end] + SETUP_LINK_SCRIPT + html[head_end:]
+
+
+def _small_html(upstream: httpx.Response) -> bool:
+    length = upstream.headers.get("content-length", "")
+    return (upstream.headers.get("content-type", "").lower().startswith("text/html")
+            and length.isdigit() and int(length) <= WEBAPP_SHELL_MAX_BYTES)
+
+
 async def _proxy_to_webapp(request: Request) -> Response:
     """Forward an authenticated request to Hermes' Webapp and stream the answer back."""
     client = get_http_client()
@@ -3724,6 +3797,10 @@ async def _proxy_to_webapp(request: Request) -> Response:
     if request.url.query:
         target = f"{target}?{request.url.query}"
     req_headers = {k: v for k, v in request.headers.items() if k.lower() not in PROXY_DROPPED_REQUEST_HEADERS}
+    document = _is_document_request(request)
+    if document:
+        # Plain bytes for the page the Setup link may be added to (a few KB).
+        req_headers["accept-encoding"] = "identity"
     body = await request.body()
 
     async def send(session: dict[str, str]) -> httpx.Response:
@@ -3755,12 +3832,12 @@ async def _proxy_to_webapp(request: Request) -> Response:
         await upstream.aclose()
         user, _ = hermes_dashboard_credentials()
         print(f"[hermes-auth] still unauthenticated after signing in as {user!r} — {request.method} "
-              f"{request.url.path}. Hermes was started with different credentials; restart it from Status "
+              f"{request.url.path}. Hermes was started with different credentials; restart it from Railway setup "
               f"or redeploy.", flush=True)
         if "text/html" in request.headers.get("accept", "").lower():
             return HTMLResponse(HERMES_AUTH_FAILED_HTML, status_code=502)
         return JSONResponse({"error": "hermes_signin_failed",
-                             "detail": "Hermes rejected the template's sign-in. Restart Hermes from Status."},
+                             "detail": "Hermes rejected the template's sign-in. Restart Hermes from Railway setup."},
                             status_code=502)
 
     headers: list[tuple[str, str]] = []
@@ -3784,6 +3861,14 @@ async def _proxy_to_webapp(request: Request) -> Response:
         print(f"[proxy] {request.method} {request.url.path} -> {upstream.status_code} "
               f"body={content[:200].decode('utf-8', errors='replace')!r}", flush=True)
         response = Response(content=content, status_code=upstream.status_code)
+    elif document and upstream.status_code == 200 and _small_html(upstream):
+        content = await upstream.aread()   # decoded, whatever encoding Hermes chose
+        await upstream.aclose()
+        patched = _with_setup_link(content)
+        # The body is no longer the one Hermes' encoding and validators describe.
+        dropped = {"content-encoding", "etag", "last-modified"} if patched else {"content-encoding"}
+        headers = [(key, value) for key, value in headers if key.lower() not in dropped]
+        response = Response(content=patched or content, status_code=200)
     else:
         response = StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code,
                                      background=BackgroundTask(upstream.aclose))
@@ -3814,7 +3899,7 @@ async def route_proxy(request: Request) -> Response:
         return await logout(request)
     if request.method == "POST" and request.url.path in NATIVE_RESTORE_PATHS:
         return JSONResponse(
-            {"detail": "On this Railway template, restore backups from the admin page → Backup & Restore "
+            {"detail": "On this Railway template, restore backups from Railway setup → Backups "
                        "(/setup). It takes a safety snapshot and stops Hermes first.",
              "error": "use_setup_restore"},
             status_code=409,
@@ -3911,9 +3996,9 @@ def _pre_upgrade_warning() -> str | None:
         return ("No automatic pre-upgrade backup was made: the volume did not have enough free space. "
                 "Going back to the previous release would need a backup you made yourself.")
     if status == "failed":
-        return f"The automatic pre-upgrade backup failed ({record.get('reason')}). See Backup & Restore."
+        return f"The automatic pre-upgrade backup failed ({record.get('reason')}). See Backups."
     if status == "incomplete":
-        return "The automatic pre-upgrade backup is missing some files. See Backup & Restore for details."
+        return "The automatic pre-upgrade backup is missing some files. See Backups for details."
     return None
 
 
@@ -4218,6 +4303,7 @@ routes = [
     Route("/setup/api/backup/snapshots/{name}", api_backup_snapshot_download),
 
     # /setup/* typos return a real 404 — not a silent proxy fallthrough.
+    Route("/setup/assets/{name}",               route_setup_asset,   methods=["GET"]),
     Route("/setup/{path:path}",                 route_setup_404,     methods=ANY_METHOD),
 
     # Hermes' Webapp sockets: only the PROXIED_WS_PATHS allowlist is forwarded.

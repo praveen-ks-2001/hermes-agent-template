@@ -4,7 +4,7 @@ set -e
 # Printed at every start so it heads Railway's deploy logs (build-time output only
 # reaches Build Logs, and Docker skips it when a cached layer is reused).
 echo "[hermes-template] Hermes Agent template · Hermes ${HERMES_REF:-unknown}"
-echo "[hermes-template] Before upgrading to a newer release, download a backup: Setup → Backup & Restore."
+echo "[hermes-template] Before upgrading to a newer release, download a backup: Railway setup (/setup) → Backups."
 echo "[hermes-template] The template also takes an automatic backup before every Hermes upgrade."
 echo "[hermes-template] If an upgrade causes problems, redeploy your previous release and restore the backup there."
 
