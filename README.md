@@ -36,13 +36,13 @@ Open Hermes (the app URL, or **Open Hermes** on the admin page). The first time,
 - **Sign in with an account** — Nous Portal, or a ChatGPT subscription under “Other providers”: Hermes shows a short code to confirm and connects by itself.
 - **Or use an API key** — choose **I have an API key** and pick your provider (OpenRouter, Anthropic, OpenAI, Gemini, MiniMax and many more), or **Local / custom endpoint** for any OpenAI-compatible service. A free start: create a key at [OpenRouter](https://openrouter.ai/keys) and pick a free model from the [model list](https://openrouter.ai/models?order=pricing-low-to-high).
 
-Change it any time in Hermes → Settings → **Providers & Keys**.
+Change it any time in Hermes → Settings → **Providers**.
 
 ### 3. Connect a chat app (optional)
 
 In Hermes, open **Connections → Messaging** and choose **Telegram**. The quickest way is **Create with QR**: scan it in Telegram and confirm, and Hermes creates the bot. Or create one with [@BotFather](https://t.me/BotFather) (`/newbot`) and paste its token. Turn the connection on; changes apply straight away.
 
-WhatsApp pairs from Hermes' terminal: top-right ⌄ menu → **Terminal**, run `hermes whatsapp`, and scan the code with WhatsApp → Settings → Linked devices.
+WhatsApp pairs from Hermes' terminal: top-right ⌄ menu → **Terminal**, run `hermes whatsapp`, widen the terminal (drag its left edge) until the code is square, and scan it with WhatsApp → Settings → Linked devices.
 
 ### 4. Start Chatting
 
