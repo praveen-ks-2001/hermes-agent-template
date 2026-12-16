@@ -21,3 +21,7 @@ Dropped in that upgrade (no longer needed):
 - **Memory leaks come from MCP subprocesses, not Hermes itself.** MCP integrations (e.g. remote mail MCPs, `npx`-launched servers) each run as an `npm exec` → `sh` → `node` process tree of ~100–170 MB. Orphans can accumulate across agent sessions and grow the container by gigabytes over weeks (observed: 7 GB on a container whose healthy footprint is ~0.7 GB). A gateway restart reaps them. On metered hosts (Railway bills per GB-minute), consider a container memory cap so accumulation triggers a self-healing restart instead of a growing bill.
 - Config, credentials, pairings, and memories all live on the `/data` volume — container restarts and redeploys never lose them.
 - The admin dashboard is two layers: this template's login/setup/supervision wrapper, reverse-proxying Hermes's own native web dashboard (`hermes dashboard`, loopback :9119).
+
+## Health watch (ops/agent-health.py)
+
+Not part of the image. A copy lives on each box at `/data/.hermes/scripts/agent-health.py`, run hourly by a no-agent cron job named `agent-health` (default profile). It posts only when a problem appears, is fixed, or is still open after 24h, and pings Healthchecks.io each run (URL in `/data/.hermes/scripts/agent-health.json`, not in git). Owners and Team post to Slack `#agent-health` (C0CTW688DR6); Mia's bot is in another workspace, so it posts to her DM with Derek (D0AAEC6PS6T). After editing the script here, copy it to every box again.
