@@ -42,7 +42,7 @@ Change it any time in Hermes → Settings → **Providers**.
 
 In Hermes, open **Connections → Messaging** and choose **Telegram**. The quickest way is **Create with QR**: scan it in Telegram and confirm, and Hermes creates the bot. Or create one with [@BotFather](https://t.me/BotFather) (`/newbot`) and paste its token. Turn the connection on; changes apply straight away.
 
-WhatsApp pairs from Hermes' terminal: top-right ⌄ menu → **Terminal**, run `hermes whatsapp`, widen the terminal (drag its left edge) until the code is square, and scan it with WhatsApp → Settings → Linked devices.
+WhatsApp pairs from Hermes' terminal: top-right ⌄ menu → **Terminal**, run `hermes whatsapp`, and scan the code with WhatsApp → Settings → Linked devices.
 
 ### 4. Start Chatting
 
