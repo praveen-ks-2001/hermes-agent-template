@@ -1007,6 +1007,8 @@ class Gateway:
         # listener when the Webapp cannot start, with one log line), or None
         # while no gateway runs.
         self.webapp_state: str | None = None
+        # Consecutive failed Webapp probes (see WEBAPP_UNAVAILABLE_AFTER).
+        self._webapp_misses = 0
         # Monotonic timestamps of recent unexpected exits (crash-loop guard).
         self._recent_exits: list[float] = []
         # Slow-loop guard: consecutive short-lived exits, and when the last one
@@ -1347,6 +1349,10 @@ WEBAPP_HEALTH_POLL_S = 5.0
 # within seconds but only reports ready after MCP discovery (up to 120 s) and
 # its warm-up gate (~20 s).
 WEBAPP_START_GRACE_S = 180.0
+# Failed probes in a row before Status says the pages are not answering. One
+# probe is a 3 s timeout; Hermes serves the Webapp from the gateway's own event
+# loop, so a single slow answer under load is not an outage (~10 s is).
+WEBAPP_UNAVAILABLE_AFTER = 2
 
 
 async def _check_webapp_health() -> None:
@@ -1354,6 +1360,7 @@ async def _check_webapp_health() -> None:
     proc = gw.proc
     if proc is None or proc.returncode is not None:
         gw.webapp_state = None
+        gw._webapp_misses = 0
         return
     try:
         response = await get_http_client().get(f"{HERMES_WEBAPP_URL}/api/health",
@@ -1363,11 +1370,16 @@ async def _check_webapp_health() -> None:
         answering = False
     if answering:
         gw._served.add(proc)
+        gw._webapp_misses = 0
         gw.webapp_state = "serving"
         return
     started = gw._started_monotonic or time.monotonic()
     if proc not in gw._served and time.monotonic() - started < WEBAPP_START_GRACE_S:
         gw.webapp_state = "starting"
+        return
+    gw._webapp_misses += 1
+    if gw._webapp_misses < WEBAPP_UNAVAILABLE_AFTER:
+        gw.webapp_state = gw.webapp_state or "starting"  # keep the last word until the next probe
         return
     if gw.webapp_state != "unavailable":
         msg = ("[gateway] Hermes is running but its pages are not answering. The Logs panel "
@@ -3667,29 +3679,42 @@ HERMES_AUTH_FAILED_HTML = _hermes_page(
     "Restart Hermes from Status, or redeploy.</p>")
 
 
+# What the browser and API clients are told while the Webapp cannot answer:
+# (page heading, page text, API detail). One table, so the page and the JSON
+# never disagree.
+_UNAVAILABLE_COPY = {
+    "starting": ("Hermes is starting…",
+                 "<p>This page reloads by itself in a few seconds.</p>",
+                 "Hermes is starting."),
+    "unavailable": ("Hermes' pages are not answering",
+                    "<p>Hermes is running, but its pages did not start. Check Logs on the admin "
+                    "page for the reason; Restart usually fixes it.</p>",
+                    "Hermes is running, but its pages are not answering. Check Logs; Restart usually fixes it."),
+    "stopped": ("Hermes is not running",
+                "<p>Start it from the admin page (Status), or check Logs for why it stopped.</p>",
+                "Hermes is not running."),
+}
+
+
 def _hermes_unavailable(request: Request) -> Response:
     """What the browser gets while the Webapp is not answering: our page or a
     JSON error, never a raw proxy failure. A starting or restarting Hermes
     gets a page that reloads itself; a stopped or failed one points at /setup."""
     status = gw.status()
     state = status.get("state")
-    coming = (state in ("starting", "running", "error") or preparation["state"] == "running") \
-        and status.get("webapp") != "unavailable"
-    if "text/html" not in request.headers.get("accept", "").lower():
-        return JSONResponse({"error": "hermes_unavailable", "state": state,
-                             "detail": "Hermes is starting." if coming else "Hermes is not running."},
-                            status_code=503)
-    if coming:
-        page = _hermes_page("Hermes is starting…", "Hermes is starting…",
-                            "<p>This page reloads by itself in a few seconds.</p>", refresh_s=4)
-    elif status.get("webapp") == "unavailable":
-        page = _hermes_page("Hermes' pages are not answering", "Hermes' pages are not answering",
-                            "<p>Hermes is running, but its pages did not start. Check Logs on the admin "
-                            "page for the reason; Restart usually fixes it.</p>")
+    if status.get("webapp") == "unavailable":
+        kind = "unavailable"
+    # "error" is also a failed launch (desired_running off), which is not coming back.
+    elif (state in ("starting", "running") or (state == "error" and gw.desired_running)
+          or preparation["state"] == "running"):
+        kind = "starting"
     else:
-        page = _hermes_page("Hermes is stopped", "Hermes is not running",
-                            "<p>Start it from the admin page (Status), or check Logs for why it stopped.</p>")
-    return HTMLResponse(page, status_code=503)
+        kind = "stopped"
+    heading, body, detail = _UNAVAILABLE_COPY[kind]
+    if "text/html" not in request.headers.get("accept", "").lower():
+        return JSONResponse({"error": "hermes_unavailable", "state": state, "detail": detail}, status_code=503)
+    return HTMLResponse(_hermes_page(heading, heading, body, refresh_s=4 if kind == "starting" else None),
+                        status_code=503)
 
 
 async def _proxy_to_webapp(request: Request) -> Response:

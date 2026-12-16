@@ -164,6 +164,16 @@ class ProxyTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.status_code, 503)
         self.assertIn(b"hermes_unavailable", api.body)
 
+        # A launch that failed ("error" with the operator's intent cleared) is not "starting".
+        self.server.gw.state, self.server.gw.desired_running = "error", False
+        self.answers = [httpx.ConnectError("refused")]
+        page = await self.server._proxy_to_webapp(_request("GET", "/", headers=[("accept", "text/html")]))
+        self.assertIn(b"Hermes is not running", page.body)
+        self.server.gw.desired_running = True          # an unexpected exit being respawned is
+        self.answers = [httpx.ConnectError("refused")]
+        page = await self.server._proxy_to_webapp(_request("GET", "/", headers=[("accept", "text/html")]))
+        self.assertIn(b"Hermes is starting", page.body)
+
     async def test_a_warming_up_hermes_gets_our_page_in_a_browser(self):
         self.answers = [httpx.Response(503, json={"error": "gateway_not_ready", "state": "starting"})]
         self.server.gw.state = "running"
@@ -325,7 +335,15 @@ class HermesLifecycleTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.assertIn(gw.proc, gw._served)
         self.assertEqual(gw.status()["webapp"], "serving")
 
-        self.answers = [httpx.ConnectError("gone"), httpx.ConnectError("still gone")]
+        self.answers = [httpx.ReadTimeout("busy"), httpx.Response(200)]   # one slow answer under load
+        await self.server._check_webapp_health()
+        self.assertEqual(gw.webapp_state, "serving")
+        await self.server._check_webapp_health()
+        self.assertEqual(gw._webapp_misses, 0)
+
+        self.answers = [httpx.ConnectError("gone"), httpx.ConnectError("still gone"), httpx.ConnectError("gone")]
+        await self.server._check_webapp_health()
+        self.assertEqual(gw.webapp_state, "serving")                # one miss is not an outage
         await self.server._check_webapp_health()
         await self.server._check_webapp_health()
         self.assertEqual(gw.webapp_state, "unavailable")
@@ -333,13 +351,17 @@ class HermesLifecycleTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_a_webapp_that_never_starts_is_reported_after_the_grace_period(self):
         gw = self.server.gw
-        gw.proc = _Proc(0)
+        gw.proc, gw.state = _Proc(0), "running"
         gw._started_monotonic = self.server.time.monotonic() - self.server.WEBAPP_START_GRACE_S - 1
-        self.answers = [httpx.Response(503)]
+        self.answers = [httpx.Response(503), httpx.Response(503)]
+        await self.server._check_webapp_health()
+        self.assertEqual(gw.webapp_state, "starting")
         await self.server._check_webapp_health()
         self.assertEqual(gw.webapp_state, "unavailable")
         page = self.server._hermes_unavailable(_request("GET", "/", headers=[("accept", "text/html")]))
         self.assertIn(b"pages are not answering", page.body)
+        api = self.server._hermes_unavailable(_request("GET", "/api/x"))   # the API says the same
+        self.assertIn(b"pages are not answering", api.body)
 
     async def test_a_restart_hermes_asks_for_is_not_a_crash(self):
         gw = self.server.gw
