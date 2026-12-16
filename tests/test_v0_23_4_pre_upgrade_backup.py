@@ -194,11 +194,11 @@ class ArchiveTests(unittest.TestCase):
             os.utime(archive, (1_000_000 + i, 1_000_000 + i))
             made.append((archive, alias))
         backup._remove_older_archives(backups, made[-1][0])
-        self.assertEqual(backup.ARCHIVES_KEPT, 10)
-        for archive, alias in made[:2]:
+        self.assertEqual(backup.ARCHIVES_KEPT, 3)   # every kind of backup keeps its newest three (v1.0.3/2)
+        for archive, alias in made[:9]:
             self.assertFalse(archive.exists())
             self.assertFalse(alias.exists())
-        for archive, alias in made[2:]:
+        for archive, alias in made[9:]:
             self.assertTrue(archive.exists())
             self.assertTrue(alias.exists())
 

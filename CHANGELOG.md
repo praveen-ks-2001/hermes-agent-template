@@ -22,6 +22,7 @@ release.
 
 ### Improvements
 - The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes' own menu has a Railway setup item that leads back to it.
+- Backups you make are now kept on the volume, so they survive redeploys. Every kind of backup keeps its newest three and removes older ones to save space.
 - While Hermes is starting, stopped or not answering, its address shows what is happening and the latest log lines, ready to screenshot into an issue.
 - The first start of this release takes an automatic backup of your data before anything changes, like a Hermes upgrade does; download it from Backups if you may want to go back. Redeploying the same release never takes a second one.
 - AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup's forms did. Railway setup's Home shows what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.

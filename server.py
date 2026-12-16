@@ -2464,18 +2464,23 @@ SNAPSHOT_NAME_RE = re.compile(r"^pre-restore-\d+-[0-9a-f]+\.zip$")
 
 backup_lock = asyncio.Lock()
 
-# The manual backup UI uses a short create request, a polled job, and a separate
-# download. Railway closes an HTTP request after 5 minutes without response
-# bytes; creating the entire ZIP inside GET /download can exceed that limit.
-# Keep tiny job records on the volume so a reload/redeploy explains what
-# happened, while large ZIPs stay on ephemeral disk and never bloat the volume.
+# Backups you make use a short create request, a polled job, and a separate
+# download: Railway closes an HTTP request after 5 minutes without response bytes,
+# and creating the whole ZIP inside GET /download can exceed that. Since v1.0.3/2
+# each is kept on the volume in its own folder (backups/manual/<id>/: the ZIP and its
+# build log), like the automatic backups, so it survives redeploys; before, the ZIP
+# sat on /tmp for 6 hours and every redeploy lost it. One rule for every kind of
+# backup: each keeps its newest three (MANUAL_BACKUP_KEEP_READY, PRE_RESTORE_KEEP,
+# pre_upgrade_backup.ARCHIVES_KEPT) and removes older ones to save space, and a new
+# one is refused when the volume lacks room. Hermes never puts `backups/` in a
+# backup, so backups never nest; the ZIP is named backup.zip, never Hermes' own
+# "hermes-backup-" prefix, which `hermes backup` prunes in its output folder.
 MANUAL_BACKUP_INDEX = BACKUP_DIR / ".template-manual-backup-jobs.json"
-MANUAL_BACKUP_TMP = Path(tempfile.gettempdir()) / "hermes-template-manual-backups"
+MANUAL_BACKUP_ROOT = BACKUP_DIR / "manual"
 MANUAL_BACKUP_ID_RE = re.compile(r"^[0-9a-f]{24}$")
 MANUAL_BACKUP_TIMEOUT = 30 * 60
-MANUAL_BACKUP_READY_TTL = 6 * 60 * 60
-MANUAL_BACKUP_KEEP_READY = 2
-MANUAL_BACKUP_KEEP_RECORDS = 5
+MANUAL_BACKUP_KEEP_READY = 3
+MANUAL_BACKUP_KEEP_RECORDS = 6   # the three kept, and a few failed ones that explain themselves
 _manual_backup_start_lock = asyncio.Lock()
 _manual_backup_task: asyncio.Task | None = None
 _manual_backup_active_id: str | None = None
@@ -2485,7 +2490,7 @@ _manual_backup_downloads: set[str] = set()
 def _manual_backup_paths(job_id: str) -> tuple[Path, Path, Path]:
     if not MANUAL_BACKUP_ID_RE.fullmatch(job_id):
         raise ValueError("Invalid backup job ID")
-    directory = MANUAL_BACKUP_TMP / job_id
+    directory = MANUAL_BACKUP_ROOT / job_id
     return directory, directory / "backup.zip", directory / "output.log"
 
 
@@ -2529,7 +2534,7 @@ def _manual_backup_remove_artifact(job_id: str) -> bool:
 
 
 def _manual_backup_jobs_reconcile(jobs: list[dict]) -> list[dict]:
-    """Explain interrupted/expired work and bound retained ZIPs on every read."""
+    """Explain interrupted or lost backups and keep the newest three, on every read."""
     now = time.time()
     changed = False
     jobs.sort(key=lambda job: float(job.get("started_at") or 0), reverse=True)
@@ -2541,26 +2546,47 @@ def _manual_backup_jobs_reconcile(jobs: list[dict]) -> list[dict]:
                        error="Backup was interrupted by a service restart. Create another backup.")
             _manual_backup_remove_artifact(job_id)
             changed = True
-        elif job["status"] == "ready":
-            expired = now >= float(job.get("finished_at") or 0) + MANUAL_BACKUP_READY_TTL
-            missing = not archive.is_file()
-            if (expired or missing) and _manual_backup_remove_artifact(job_id):
-                job.update(status="expired", phase="expired",
-                           error="Prepared backup expired or is unavailable after a container restart. Create another backup.")
-                changed = True
-    ready = [job for job in jobs if job["status"] == "ready"]
-    for job in ready[MANUAL_BACKUP_KEEP_READY:]:
-        if _manual_backup_remove_artifact(job["id"]):
+        elif job["status"] == "ready" and not archive.is_file() and job_id not in _manual_backup_downloads:
+            # Made before v1.0.3/2 kept backups on the volume (the ZIP was on /tmp),
+            # or its file was removed outside Railway setup.
             job.update(status="expired", phase="expired",
-                       error="A newer backup replaced this download. Create another backup if needed.")
+                       error="Its file is gone: backups made before this release were lost on restart. "
+                             "Create another backup.")
             changed = True
-    while len(jobs) > MANUAL_BACKUP_KEEP_RECORDS and jobs[-1]["id"] not in _manual_backup_downloads:
-        old = jobs.pop()
-        _manual_backup_remove_artifact(old["id"])
-        changed = True
+    for job in [item for item in jobs if item["status"] == "ready"][MANUAL_BACKUP_KEEP_READY:]:
+        if _manual_backup_remove_artifact(job["id"]):     # older than the newest three
+            jobs.remove(job)
+            changed = True
+    extra = len(jobs) - MANUAL_BACKUP_KEEP_RECORDS
+    for job in [item for item in jobs if item["status"] in ("failed", "expired")][::-1]:   # oldest first
+        if extra <= 0:
+            break
+        if _manual_backup_remove_artifact(job["id"]):
+            jobs.remove(job)
+            extra -= 1
+            changed = True
     if changed:
         _manual_backup_jobs_write(jobs)
     return jobs
+
+
+def _fmt_bytes(size: int) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "bytes" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+def _manual_backup_room() -> tuple[int, int]:
+    """(needed, free) bytes for one more backup on the volume: the automatic backup's
+    estimate (template_helpers/pre_upgrade_backup.py), every file plus room for the
+    largest database's snapshot and a margin."""
+    from template_helpers.pre_upgrade_backup import FREE_SPACE_MARGIN, select_files
+    files, _ = select_files(Path(HERMES_HOME))
+    total = sum(size for _, _, size in files)
+    largest_db = max((size for _, arc, size in files if arc.endswith(".db")), default=0)
+    return total + largest_db + FREE_SPACE_MARGIN, shutil.disk_usage(BACKUP_DIR).free
 
 
 def _manual_backup_job_update(job_id: str, **changes) -> dict:
@@ -2606,7 +2632,6 @@ def _manual_backup_job_public(job: dict) -> dict:
                   elapsed_seconds=max(0, int((job.get("finished_at") or time.time()) - float(job["started_at"]))))
     if status == "ready":
         result["download_url"] = f"/setup/api/backup/jobs/{job['id']}/download"
-        result["expires_at"] = float(job["finished_at"]) + MANUAL_BACKUP_READY_TTL
     return result
 
 
@@ -2851,9 +2876,10 @@ def _incomplete_backup_reason(zip_path: Path) -> str | None:
 
 
 def _manual_backup_prepare_dir(job_id: str) -> Path:
-    MANUAL_BACKUP_TMP.mkdir(mode=0o700, exist_ok=True)
-    if not stat.S_ISDIR(MANUAL_BACKUP_TMP.lstat().st_mode):
-        raise ValueError("Temporary backup directory is not a real directory")
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    MANUAL_BACKUP_ROOT.mkdir(mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(MANUAL_BACKUP_ROOT.lstat().st_mode):
+        raise ValueError("Backup directory is not a real directory")
     directory, archive, _ = _manual_backup_paths(job_id)
     directory.mkdir(mode=0o700)
     return archive
@@ -2889,6 +2915,12 @@ async def _manual_backup_run(job_id: str) -> None:
     _, archive, log_path = _manual_backup_paths(job_id)
     proc = None
     try:
+        needed, free = await asyncio.to_thread(_manual_backup_room)
+        if free < needed:
+            _manual_backup_failed(job_id, f"Not enough free space on the volume for another backup: it needs about "
+                                          f"{_fmt_bytes(needed)} and {_fmt_bytes(free)} is free. Remove an older "
+                                          "backup, then try again.")
+            return
         env = {**build_maintenance_env(), "PYTHONUNBUFFERED": "1"}
         with log_path.open("wb") as stream:
             os.fchmod(stream.fileno(), 0o600)

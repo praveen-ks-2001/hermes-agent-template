@@ -617,12 +617,16 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
         <div class="page-main">
       <div class="section">
         <div class="section-head"><h2>Make a backup</h2></div>
-        <p class="lead">Takes a fresh copy of everything Hermes has stored. When it's ready, download it and keep it off this server.</p>
+        <p class="lead">Takes a fresh copy of everything Hermes has stored and keeps it on this server.</p>
         <div class="action-row" style="margin-top:0">
           <button class="btn primary" @click="createBackup()" :disabled="backupBusy || backupJobs.some(j => j.status === 'running')"><svg><use href="#i-down"/></svg><span x-text="backupBusy ? 'Starting…' : 'Create backup'"></span></button>
           <button class="btn quiet" type="button" @click="loadBackupJobs()">Refresh</button>
         </div>
         <p class="note bad" x-show="backupStatusError || backupActionError" role="alert" x-text="backupActionError || backupStatusError"></p>
+        <div class="sub">
+        <div class="sub-head"><h3>Made by you</h3></div>
+        <p class="lead">Download the ones you need: only your newest three are kept here.</p>
+        <p class="empty" x-show="!backupJobs.length">None yet.</p>
         <div class="jobs" x-show="backupJobs.length" role="status" aria-live="polite">
           <template x-for="job in backupJobs" :key="job.id">
             <div class="job">
@@ -640,7 +644,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
             </div>
           </template>
         </div>
-        <p class="note" x-show="backupJobs.length">A prepared file stays here for 6 hours while this server runs. Download it before you redeploy.</p>
+        </div>
       </div>
       <div class="section">
         <div class="section-head"><h2>Restore a backup</h2></div>
@@ -662,10 +666,10 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
       </div>
       <div class="section">
         <div class="section-head"><h2>Saved automatically</h2></div>
-        <p class="lead">The template keeps these on this server for you. Download one before you need it: a copy kept only on this server is lost with its volume.</p>
+        <p class="lead">Made for you by the template. Each list keeps its newest three; older ones are removed to save space.</p>
         <div class="sub">
         <div class="sub-head"><h3>When a release first starts</h3></div>
-        <p class="lead">Taken before a new release, or an earlier one you go back to, first touches your data. The newest ten are kept.</p>
+        <p class="lead">Taken before a new release, or an earlier one you go back to, first touches your data.</p>
         <table class="rows stack fixed" x-show="automatic.length">
           <thead><tr><th class="w-date">Taken</th><th>Reason</th><th class="w-size">Size</th><th class="r w-size"></th></tr></thead>
           <tbody>
@@ -773,6 +777,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
           <h3 class="changelog-group from-tpl">Improvements</h3>
           <ul class="changelog-list">
             <li>The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes’ own menu has a Railway setup item that leads back to it.</li>
+            <li>Backups you make are now kept on the volume, so they survive redeploys. Every kind of backup keeps its newest three and removes older ones to save space.</li>
             <li>While Hermes is starting, stopped or not answering, its address shows what is happening and the latest log lines, ready to screenshot into an issue.</li>
             <li>The first start of this release takes an automatic backup of your data before anything changes, like a Hermes upgrade does; download it from Backups if you may want to go back. Redeploying the same release never takes a second one.</li>
             <li>AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup’s forms did. Railway setup’s Home shows what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.</li>
@@ -1335,6 +1340,7 @@ function app() {
     },
     get savedBackups() {
       const times = [...this.snapshots, ...this.automatic].map(b => b.created_at);
+      this.backupJobs.filter(j => j.status === 'ready').forEach(j => times.push(j.finished_at || j.started_at));
       return { count: times.length, latest: times.length ? Math.max(...times) : null };
     },
 
@@ -1553,7 +1559,7 @@ function app() {
     jobTone(job) { return { running: 'warn', ready: 'ok', failed: 'bad' }[job.status] || 'off'; },
     jobPct(job) { return job.total_files ? Math.min(100, Math.round(100 * (job.completed_files || 0) / job.total_files)) : 0; },
     backupJobText(job) {
-      if (job.status === 'ready') return `${this.fmtBytes(job.size_bytes)}, download it by ${this.fmtDate(job.expires_at)}`;
+      if (job.status === 'ready') return this.fmtBytes(job.size_bytes);
       if (job.status !== 'running') return '';
       const stage = job.phase === 'verifying' ? 'Checking the archive' : job.phase === 'archiving' ? 'Writing the archive' : job.phase === 'scanning' ? 'Finding files' : 'Starting';
       const count = job.total_files ? `, ${job.completed_files || 0} of ${job.total_files} files` : '';
@@ -1597,7 +1603,7 @@ function app() {
     async removeBackupJob(job) {
       if (job.status === 'running' || this.removingBackupId) return;
       const ready = job.status === 'ready';
-      if (!await this.confirmAction('Remove this backup?', ready ? 'Its prepared file is deleted from this server. Download it first if you need it.' : 'It is removed from the list.', 'Remove')) return;
+      if (!await this.confirmAction('Remove this backup?', ready ? 'Its file is deleted from this server. Download it first if you need it.' : 'It is removed from the list.', 'Remove')) return;
       this.removingBackupId = job.id;
       this.backupActionError = '';
       try {
