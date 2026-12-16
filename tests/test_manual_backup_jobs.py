@@ -58,7 +58,6 @@ sys.exit(int(os.environ.get('FAKE_BACKUP_EXIT', '0')))
         assert spec and spec.loader
         self.server = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.server)
-        self.server.MANUAL_BACKUP_TMP = root / "prepared"
         self.transport = httpx.ASGITransport(app=self.server.app)
 
     async def api(self):
@@ -98,7 +97,10 @@ sys.exit(int(os.environ.get('FAKE_BACKUP_EXIT', '0')))
                     downloaded = await fresh_client.get(ready["download_url"])
                     self.assertEqual(downloaded.status_code, 200)
                     self.assertEqual(downloaded.headers["content-type"], "application/zip")
-                    with zipfile.ZipFile(self.server._manual_backup_paths(job_id)[1]) as zf:
+                    archive = self.server._manual_backup_paths(job_id)[1]
+                    # Kept on the volume, beside the other backups (v1.0.3/2).
+                    self.assertEqual(archive.parent.parent, self.home / "backups" / "manual")
+                    with zipfile.ZipFile(archive) as zf:
                         self.assertIn("template_manifest.json", zf.namelist())
                     self.assertEqual(downloaded.content[:4], b"PK\x03\x04")
 
@@ -115,7 +117,7 @@ sys.exit(int(os.environ.get('FAKE_BACKUP_EXIT', '0')))
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("incomplete", response.headers["x-backup-warning"])
 
-    async def test_failure_restart_and_expiration_are_visible(self):
+    async def test_failure_restart_and_lost_files_are_visible(self):
         self.server.guard = lambda _request: None
         with patch.dict(os.environ, {"FAKE_BACKUP_EXIT": "2"}):
             async with await self.api() as client:
@@ -141,12 +143,64 @@ sys.exit(int(os.environ.get('FAKE_BACKUP_EXIT', '0')))
                 new_id = (await client.post("/setup/api/backup/jobs")).json()["job"]["id"]
                 ready = await self.wait_for_job(client, new_id)
                 self.assertEqual(ready["status"], "ready")
+                # No time limit any more: a day-old backup is still there.
                 jobs = self.server._manual_backup_jobs_read()
-                next(j for j in jobs if j["id"] == new_id)["finished_at"] = time.time() - 7 * 3600
+                next(j for j in jobs if j["id"] == new_id)["finished_at"] = time.time() - 24 * 3600
                 self.server._manual_backup_jobs_write(jobs)
-                expired = (await client.get("/setup/api/backup/jobs")).json()["jobs"][0]
-                self.assertEqual(expired["status"], "expired")
-                self.assertFalse(self.server._manual_backup_paths(new_id)[1].exists())
+                still = (await client.get("/setup/api/backup/jobs")).json()["jobs"][0]
+                self.assertEqual(still["status"], "ready")
+                self.assertNotIn("expires_at", still)
+                # A file that is gone (made before backups were kept on the volume) says so.
+                self.server._manual_backup_paths(new_id)[1].unlink()
+                lost = (await client.get("/setup/api/backup/jobs")).json()["jobs"][0]
+                self.assertEqual(lost["status"], "expired")
+                self.assertIn("gone", lost["error"])
+
+    async def test_backups_come_back_after_a_rollback_and_strays_are_removed(self):
+        self.server.guard = lambda _request: None
+        async with await self.api() as client:
+            kept = (await client.post("/setup/api/backup/jobs")).json()["job"]["id"]
+            self.assertEqual((await self.wait_for_job(client, kept))["status"], "ready")
+            dropped = (await client.post("/setup/api/backup/jobs")).json()["job"]["id"]
+            self.assertEqual((await self.wait_for_job(client, dropped))["status"], "ready")
+            # v1.0.3/1 looks for the ZIPs on /tmp: it marks one expired and drops the other's record.
+            jobs = [j for j in self.server._manual_backup_jobs_read() if j["id"] != dropped]
+            next(j for j in jobs if j["id"] == kept).update(status="expired", phase="expired", error="Prepared backup expired")
+            self.server._manual_backup_jobs_write(jobs)
+            stray = self.server._manual_backup_paths(dropped)[0]
+            old = time.time() - 3600
+            os.utime(stray, (old, old))
+            listed = (await client.get("/setup/api/backup/jobs")).json()["jobs"]
+        self.assertEqual([(j["id"], j["status"]) for j in listed], [(kept, "ready")])
+        self.assertIsNone(listed[0]["error"])
+        self.assertFalse(stray.exists())
+        self.assertTrue(self.server._manual_backup_paths(kept)[1].exists())
+
+    async def test_only_the_newest_three_are_kept(self):
+        self.server.guard = lambda _request: None
+        made = []
+        async with await self.api() as client:
+            for _ in range(4):
+                job_id = (await client.post("/setup/api/backup/jobs")).json()["job"]["id"]
+                self.assertEqual((await self.wait_for_job(client, job_id))["status"], "ready")
+                made.append(job_id)
+                await asyncio.sleep(.01)
+            jobs = (await client.get("/setup/api/backup/jobs")).json()["jobs"]
+        self.assertEqual([j["id"] for j in jobs], made[:0:-1])          # the newest three, newest first
+        self.assertFalse(self.server._manual_backup_paths(made[0])[0].exists())   # the oldest is removed
+        for job_id in made[1:]:
+            self.assertTrue(self.server._manual_backup_paths(job_id)[1].exists())
+
+    async def test_a_full_volume_refuses_a_new_backup_clearly(self):
+        self.server.guard = lambda _request: None
+        self.server._manual_backup_room = lambda: (5 * 1024 ** 3, 200 * 1024 ** 2)
+        async with await self.api() as client:
+            job_id = (await client.post("/setup/api/backup/jobs")).json()["job"]["id"]
+            failed = await self.wait_for_job(client, job_id)
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("Not enough free space", failed["error"])
+        self.assertIn("5.0 GB", failed["error"])
+        self.assertFalse(self.server._manual_backup_paths(job_id)[0].exists())
 
     async def test_remove_ready_backup_deletes_zip_but_not_restore_snapshot(self):
         self.server.guard = lambda _request: None

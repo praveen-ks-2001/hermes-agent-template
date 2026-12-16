@@ -11,6 +11,33 @@ release.
 
 ---
 
+## release/v1.0.3/2 — December 16, 2026
+**Hermes v1.0.3 · minor**
+
+### Changes to support upstream updates
+- Hermes is retiring its dashboard. Its new app, the Webapp (Hermes Desktop in your browser), now opens at your app's address instead, behind the same sign-in. Chats, settings and other data carry over unchanged.
+- The Webapp runs inside the same Hermes program as your bots, so Stop in Railway setup now turns all of Hermes off, including its pages; Railway setup stays up to start it again. Apply dependencies is gone: Restart does the same.
+- Kanban is part of the Webapp but starts switched off: turn it on in Hermes Market → Plugins (once per browser). Existing boards and cards are kept. The dashboard's Achievements page has no Webapp equivalent.
+- WhatsApp now pairs from Hermes' terminal (top-right ⌄ menu → Terminal, run `hermes whatsapp`). Its helper is pre-installed, so pairing, and the first connection after a redeploy, no longer wait minutes for a download.
+
+### Improvements
+- The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes' own menu has a Railway setup item that leads back to it.
+- Backups you make are now kept on the volume, so they survive redeploys. Every kind of backup keeps its newest three and removes older ones to save space.
+- While Hermes is starting, stopped or not answering, its address shows what is happening and the latest log lines, ready to screenshot into an issue.
+- The first start of this release takes an automatic backup of your data before anything changes, like a Hermes upgrade does; download it from Backups if you may want to go back. Redeploying the same release never takes a second one.
+- AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup's forms did. Railway setup's Home shows what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.
+- Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.
+- Reset settings sets Hermes' settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.
+- Home shows how full the volume is.
+- Large downloads from Hermes (exports, files) stream through instead of being held in memory first.
+- Home warns when Hermes is running but its pages are not answering, a state Hermes itself only logs; a restart Hermes asks for (its own Restart button, `/restart`) is no longer counted as a crash.
+
+### Bug fixes
+- Automatic backups taken when a release first starts are no longer listed as safety copies before a restore, and restores no longer delete them or crowd out real safety copies; every kept one can be downloaded.
+- Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.
+
+---
+
 ## release/v1.0.3/1 — December 13, 2026
 **Hermes v1.0.3 · major (Hermes upgrade, from v0.23.4)**
 

@@ -4,7 +4,7 @@ set -e
 # Printed at every start so it heads Railway's deploy logs (build-time output only
 # reaches Build Logs, and Docker skips it when a cached layer is reused).
 echo "[hermes-template] Hermes Agent template · Hermes ${HERMES_REF:-unknown}"
-echo "[hermes-template] Before upgrading to a newer release, download a backup: Setup → Backup & Restore."
+echo "[hermes-template] Before upgrading to a newer release, download a backup: Railway setup (/setup) → Backups."
 echo "[hermes-template] The template also takes an automatic backup before every Hermes upgrade."
 echo "[hermes-template] If an upgrade causes problems, redeploy your previous release and restore the backup there."
 
@@ -20,8 +20,8 @@ done
 
 # Create the directories Hermes expects before the admin server starts.
 # The preparation worker seeds config only after journal recovery. Without these,
-# `hermes dashboard` endpoints that hit logs/, sessions/, cron/, etc. can fail
-# with opaque errors even though no auth is actually involved.
+# Hermes routes that hit logs/, sessions/, cron/, etc. can fail with opaque
+# errors even though no auth is actually involved.
 # NOTE (hermes >= v2026.7.1): several dirs were consolidated and are now
 # resolved via get_hermes_dir("<new>", "<old>"), which returns the NEW path
 # unless the OLD one already has *content*. Seeding an empty legacy stub no
@@ -41,10 +41,10 @@ mkdir -p /data/.hermes/cron /data/.hermes/sessions /data/.hermes/logs \
 # container image, not a pip checkout. detect_install_method() reads the
 # code-scoped /opt/hermes-agent/.install_method baked by Dockerfile first, then
 # this home-scoped stamp when running in a container, before .git / pip fallback.
-# Those stamps make the dashboard's "Update Hermes" button refuse an ephemeral
-# in-container pip upgrade, which could desync the Python package from this
-# image's pre-built web_dist/ui-tui bundles. The real upgrade path is to bump
-# HERMES_REF and redeploy. Rewrite this home stamp each boot to self-heal it.
+# Those stamps make Hermes' own update refuse an ephemeral in-container
+# upgrade, which could desync the Python package from this image's pre-built
+# Webapp/ui-tui bundles. The real upgrade path is to bump HERMES_REF and
+# redeploy. Rewrite this home stamp each boot to self-heal it.
 printf 'docker\n' > /data/.hermes/.install_method
 
 # PM now owns optional dependencies. Keep any legacy lazy-packages directory
@@ -92,11 +92,10 @@ for profile in /data/.hermes/profiles/*/; do
 done
 
 
-# HERMES_DASHBOARD_PUBLIC_URL is deliberately NOT exported here. server.py owns
-# it: build_hermes_env() sets it only alongside the basic-auth credentials that
-# satisfy hermes' auth gate. Declaring the URL without them makes the dashboard
-# SystemExit at startup (v2026.8.27's should_require_dashboard_auth), and since
-# Dashboard has no respawn supervisor every proxied page 503s until redeploy
-# while /setup and /health stay green. Setting it here would skip that pairing.
+# Hermes' public URL and sign-in are deliberately NOT set here. server.py owns
+# both ends: it writes the Webapp's managed settings (public URL included, which
+# turns Hermes' sign-in gate on) and hands the gateway the matching basic-auth
+# credentials (build_hermes_env). Setting one without the other leaves Hermes'
+# pages unreachable.
 
 exec /opt/hermes/wrapper-venv/bin/python -E -s /app/server.py

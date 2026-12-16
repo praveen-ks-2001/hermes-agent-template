@@ -71,11 +71,12 @@ MARKER_NAME = "last-hermes-ref"
 ARCHIVE_PREFIX = "upgrade-backup"
 ARCHIVE_GLOBS = ("upgrade-backup-*.zip", "pre-upgrade-*.zip")
 ARCHIVE_RE = re.compile(r"(?:upgrade-backup|pre-upgrade)-\d{8}T\d{6}Z-to-[A-Za-z0-9._-]+\.zip\Z")
-# The newest ten are kept (maintainer's choice; each is a full copy, and
-# create_backup() checks free space first). At least two must stay: after a
-# rollback the older release's archive of the newer data is newest, and the one
-# that rollback restores is next.
-ARCHIVES_KEPT = 10
+# The newest three are kept, the same rule as every other kind of backup (each is a
+# full copy; create_backup() checks free space first; maintainer's choice in
+# v1.0.3/2, ten before). At least two must stay: after a rollback the older
+# release's archive of the newer data is newest, and the one that rollback restores
+# is next.
+ARCHIVES_KEPT = 3
 # Same shape as the Setup safety snapshots, so the OLD release's Setup lists it for download.
 ALIAS_RE = re.compile(r"pre-restore-\d+-[0-9a-f]+\.zip\Z")
 FREE_SPACE_MARGIN = 64 * 1024 * 1024

@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 import zipfile
 
-from test_v2026_9_24_config_safety import ConfigSafetyFixture
+from server_fixture import ServerFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "template_helpers" / "pre_upgrade_backup.py"
@@ -194,11 +194,11 @@ class ArchiveTests(unittest.TestCase):
             os.utime(archive, (1_000_000 + i, 1_000_000 + i))
             made.append((archive, alias))
         backup._remove_older_archives(backups, made[-1][0])
-        self.assertEqual(backup.ARCHIVES_KEPT, 10)
-        for archive, alias in made[:2]:
+        self.assertEqual(backup.ARCHIVES_KEPT, 3)   # every kind of backup keeps its newest three (v1.0.3/2)
+        for archive, alias in made[:9]:
             self.assertFalse(archive.exists())
             self.assertFalse(alias.exists())
-        for archive, alias in made[2:]:
+        for archive, alias in made[9:]:
             self.assertTrue(archive.exists())
             self.assertTrue(alias.exists())
 
@@ -237,11 +237,12 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(list((self.home / "backups").glob(".pre-upgrade-*")))
 
 
-class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCase):
+class ServerIntegrationTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
         self.server.guard = lambda _request: None
         self.server.HERMES_VERSION = "v0.23.4"
+        self.server.DATA_RELEASE = "v0.23.4-d2"
         build_volume(self.home)
 
     async def test_backup_runs_before_preparation_and_the_release_is_recorded_after(self):
@@ -259,11 +260,10 @@ class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCa
 
         self.server._run_pre_upgrade_backup = backup_step
         self.server._prepare_hermes = prepare
-        self.server.dash.start = AsyncMock(return_value=True)
-        with patch.object(self.server, "is_config_complete", return_value=False):
-            await self.server._initialize_hermes()
+        self.server.gw.start = AsyncMock(return_value=True)
+        await self.server._initialize_hermes()
         self.assertEqual(order, ["backup", "prepare:startup"])
-        self.assertEqual(backup.read_marker(self.home), "v0.23.4")
+        self.assertEqual(backup.read_marker(self.home), "v0.23.4-d2")
 
     async def test_env_file_is_cleaned_before_preparation_runs_hermes_code(self):
         (self.home / ".env").write_text("OPENROUTER_API_KEY=k\nHERMES_CONFIG_BACKEND=remote\n")
@@ -275,9 +275,8 @@ class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCa
 
         self.server._run_pre_upgrade_backup = AsyncMock()
         self.server._prepare_hermes = prepare
-        self.server.dash.start = AsyncMock(return_value=True)
-        with patch.object(self.server, "is_config_complete", return_value=False):
-            await self.server._initialize_hermes()
+        self.server.gw.start = AsyncMock(return_value=True)
+        await self.server._initialize_hermes()
         self.assertNotIn("HERMES_CONFIG_BACKEND", seen[0])
         self.assertIn("OPENROUTER_API_KEY=k", seen[0])
 
@@ -287,11 +286,44 @@ class ServerIntegrationTests(ConfigSafetyFixture, unittest.IsolatedAsyncioTestCa
         self.assertEqual(snapshots, [])  # the alias is for older releases' Setup only
         info = json.loads((await self.server.api_backup_pre_upgrade(object())).body)["backup"]
         self.assertTrue(info["available"])
-        self.assertEqual(info["to"], "v0.23.4")
+        self.assertEqual(info["to"], "v0.23.4")  # shown as the Hermes version users know
         response = await self.server.api_backup_pre_upgrade_download(object())
         self.assertEqual(Path(response.path).name, info["name"])
         record = backup.read_record(self.home)
         self.assertTrue(self.server.SNAPSHOT_NAME_RE.match(record["alias"]))
+
+
+class DataReleaseTests(unittest.TestCase):
+    """A template-only release that changes how data is used takes its own backup (v1.0.3/2)."""
+
+    def test_data_version_bump_backs_up_once_and_rollbacks_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / ".hermes"
+            build_volume(home)
+            backup.mark_prepared(home, "v1.0.3")                    # prepared by release/v1.0.3/1
+            self.assertTrue(backup.decide(home, "v1.0.3-d2")[0])    # /2 changes how data is used
+            backup.run(home, "v1.0.3-d2")
+            backup.mark_prepared(home, "v1.0.3-d2")
+            self.assertFalse(backup.decide(home, "v1.0.3-d2")[0])   # a redeploy of /2: no second backup
+            self.assertTrue(backup.decide(home, "v1.0.3")[0])       # going back to /1 protects /2's data
+            self.assertTrue(backup.ARCHIVE_RE.match(next((home / "backups").glob("upgrade-backup-*.zip")).name))
+
+    def test_server_keys_the_backup_on_the_data_release(self):
+        from server_fixture import ServerFixture
+
+        class Probe(ServerFixture, unittest.TestCase):
+            def runTest(self):
+                pass
+        probe = Probe()
+        probe.setUp()
+        try:
+            server = probe.server
+            self.assertEqual(server.DATA_RELEASE, f"{server.HERMES_VERSION}-d{server.TEMPLATE_DATA_VERSION}")
+            self.assertGreaterEqual(server.TEMPLATE_DATA_VERSION, 2)
+            self.assertEqual(server._display_release("v1.0.3-d2"), "v1.0.3")
+            self.assertEqual(server._display_release("v2026.9.24"), "v2026.9.24")
+        finally:
+            probe.tearDown()
 
 
 if __name__ == "__main__":
