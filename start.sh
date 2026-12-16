@@ -84,6 +84,14 @@ for profile in /data/.hermes/profiles/*/; do
   rm -f "${profile}gateway.pid" "${profile}processes.json"
 done
 
+# Per-box boot hooks kept on the volume: /data/.hermes/boot.d/*.sh. For setup
+# the image wipes on every redeploy, e.g. a profile's tool shim symlinked into
+# /usr/local/bin (vee's gog on Hermes-Team). A failing hook is logged and
+# skipped so it can never block the gateway from starting.
+for hook in /data/.hermes/boot.d/*.sh; do
+  [ -f "$hook" ] || continue
+  sh "$hook" || echo "[boot.d] $hook failed (exit $?)" >&2
+done
 
 # HERMES_DASHBOARD_PUBLIC_URL is deliberately NOT exported here. server.py owns
 # it: build_hermes_env() sets it only alongside the basic-auth credentials that

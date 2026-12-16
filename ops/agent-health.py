@@ -108,12 +108,25 @@ def check_profiles(problems, since):
         logs = home / "logs"
 
         # Slack: is the latest Socket Mode event a disconnect that never recovered?
+        # Reconnects are logged by slack_bolt in agent.log ("A new session ...
+        # has been established"), not in gateway.log, so read both.
+        events = []
+        for fname in ("gateway.log", "agent.log"):
+            for line in read_lines(logs / fname):
+                if "Socket Mode unhealthy" in line:
+                    kind = "down"
+                elif ("Socket Mode connected" in line or "slack connected" in line
+                      or ("slack_bolt" in line and "has been established" in line)):
+                    kind = "up"
+                else:
+                    continue
+                at = log_time(line)
+                if at:
+                    # same-second tie: count "up" after "down"
+                    events.append((at, kind == "up", kind))
         last_state, last_at = None, None
-        for line in read_lines(logs / "gateway.log"):
-            if "Socket Mode connected" in line:
-                last_state, last_at = "up", log_time(line)
-            elif "Socket Mode unhealthy" in line:
-                last_state, last_at = "down", log_time(line)
+        if events:
+            last_at, _, last_state = max(events)
         if last_state == "down" and last_at and now - last_at > timedelta(minutes=SLACK_DOWN_MINUTES):
             problems[f"slack:{name}"] = f"{name}: disconnected from Slack since {last_at:%H:%M} UTC."
 
