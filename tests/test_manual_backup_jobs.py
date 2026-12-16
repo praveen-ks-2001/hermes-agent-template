@@ -156,6 +156,26 @@ sys.exit(int(os.environ.get('FAKE_BACKUP_EXIT', '0')))
                 self.assertEqual(lost["status"], "expired")
                 self.assertIn("gone", lost["error"])
 
+    async def test_backups_come_back_after_a_rollback_and_strays_are_removed(self):
+        self.server.guard = lambda _request: None
+        async with await self.api() as client:
+            kept = (await client.post("/setup/api/backup/jobs")).json()["job"]["id"]
+            self.assertEqual((await self.wait_for_job(client, kept))["status"], "ready")
+            dropped = (await client.post("/setup/api/backup/jobs")).json()["job"]["id"]
+            self.assertEqual((await self.wait_for_job(client, dropped))["status"], "ready")
+            # v1.0.3/1 looks for the ZIPs on /tmp: it marks one expired and drops the other's record.
+            jobs = [j for j in self.server._manual_backup_jobs_read() if j["id"] != dropped]
+            next(j for j in jobs if j["id"] == kept).update(status="expired", phase="expired", error="Prepared backup expired")
+            self.server._manual_backup_jobs_write(jobs)
+            stray = self.server._manual_backup_paths(dropped)[0]
+            old = time.time() - 3600
+            os.utime(stray, (old, old))
+            listed = (await client.get("/setup/api/backup/jobs")).json()["jobs"]
+        self.assertEqual([(j["id"], j["status"]) for j in listed], [(kept, "ready")])
+        self.assertIsNone(listed[0]["error"])
+        self.assertFalse(stray.exists())
+        self.assertTrue(self.server._manual_backup_paths(kept)[1].exists())
+
     async def test_only_the_newest_three_are_kept(self):
         self.server.guard = lambda _request: None
         made = []

@@ -145,6 +145,14 @@ class SetupLinkTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         self.assertIn(self.server.SETUP_LINK_SCRIPT, body)
         self.assertNotIn("content-encoding", response.headers)
 
+    async def test_files_people_download_are_never_changed(self):
+        # An index.html an agent wrote also holds <div id="root">: a download must stay byte-for-byte.
+        self.answers = [self.page(SHELL, **{"content-disposition": 'attachment; filename="index.html"'})]
+        self.assertEqual(await _body(await self.document()), SHELL)
+        self.answers = [self.page(SHELL)]
+        response = await self.server._proxy_to_webapp(_request("GET", "/api/fs/download", headers=[("accept", "text/html")]))
+        self.assertEqual(await _body(response), SHELL)
+
     async def test_pages_without_hermes_app_root_are_left_alone(self):
         handoff = b"<html><head><title>Connected</title></head><body>You can close this tab.</body></html>"
         self.answers = [self.page(handoff)]
@@ -184,6 +192,23 @@ class UnavailablePageTests(ServerFixture, unittest.TestCase):
         body = self.server._hermes_unavailable(_request("GET", "/", headers=[("accept", "text/html")])).body.decode()
         self.assertIn("line 39", body)
         self.assertNotIn(f"line {39 - self.server.UNAVAILABLE_LOG_LINES:02d}", body)
+
+    def test_signed_out_visitors_never_get_the_page_with_logs(self):
+        import asyncio
+        import httpx as _httpx
+        self.server.gw.logs.append("private detail", hermes=True)
+
+        async def visit():
+            transport = _httpx.ASGITransport(app=self.server.app)
+            async with _httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                page = await client.get("/", headers={"accept": "text/html"})
+                api = await client.get("/api/x", headers={"accept": "application/json"})
+                return page, api
+        page, api = asyncio.run(visit())
+        self.assertEqual(page.status_code, 302)
+        self.assertTrue(page.headers["location"].startswith("/setup/login"))
+        self.assertEqual(api.status_code, 401)
+        self.assertNotIn("private detail", page.text + api.text)
 
     def test_api_clients_still_get_plain_json(self):
         import json
@@ -240,6 +265,11 @@ class AutomaticBackupListingTests(ServerFixture, unittest.IsolatedAsyncioTestCas
         listed = await self.listing()
         self.assertEqual(len(listed["snapshots"]), self.server.PRE_RESTORE_KEEP)
         self.assertEqual(len(listed["automatic"]), 2)
+
+    async def test_a_hand_made_file_with_an_impossible_date_does_not_break_the_list(self):
+        self.write("upgrade-backup-20261399T999999Z-to-v1.0.3.zip", "06:00")
+        listed = await self.listing()
+        self.assertIn("upgrade-backup-20261399T999999Z-to-v1.0.3.zip", [b["name"] for b in listed["automatic"]])
 
     async def test_each_automatic_backup_downloads_by_its_own_name_only(self):
         def get(name):

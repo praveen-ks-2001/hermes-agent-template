@@ -26,6 +26,7 @@
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
   --top: 56px;
+  --accent2: var(--indigo2);   /* still used inside an older What's New entry */
   --indent: 22px;   /* each heading level sets what's under it this far in */
 }
 * { box-sizing: border-box; }
@@ -110,10 +111,10 @@ h1 { font-size: 24px; line-height: 1.25; font-weight: 600; margin: 0 0 6px; lett
 /* Hierarchy: what sits under a heading starts one indent step further in. */
 .section { padding-left: var(--indent); }
 .section > .section-head { margin-left: calc(-1 * var(--indent)); }
-.sub { padding-left: var(--indent); }
-.sub + .sub { margin-top: 24px; }
-.sub > .sub-head { margin-left: calc(-1 * var(--indent)); }
-.sub:first-child > .sub-head, .section-head + .sub > .sub-head { margin-top: 4px; }
+.subsec { padding-left: var(--indent); }
+.subsec + .subsec { margin-top: 24px; }
+.subsec > .sub-head { margin-left: calc(-1 * var(--indent)); }
+.subsec:first-child > .sub-head, .section-head + .subsec > .sub-head { margin-top: 4px; }
 .section.ready { margin-top: 30px; padding-top: 0; border-top: 0; }
 /* Two columns when there is room: what you act on, and what supports it on the right. */
 .page-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -186,6 +187,7 @@ table.rows td { padding: 11px 12px 11px 0; border-bottom: 1px solid var(--line);
 table.rows tbody tr:last-child td { border-bottom: 0; }
 @media (min-width: 900px) { table.rows.fixed { table-layout: fixed; } .w-person { width: 24%; } .w-app { width: 15%; } .w-id { width: 17%; } .w-when { width: 13%; } .w-date { width: 22%; } .w-size { width: 14%; } }
 table.rows td.r, table.rows th.r { text-align: right; padding-right: 0; }
+table.rows.people td.r { white-space: nowrap; }
 td .sub-line { display: block; font-size: 13px; color: var(--ink2); }
 td .sub-line.bad { color: var(--bad); }
 .status { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
@@ -193,7 +195,9 @@ td .sub-line.bad { color: var(--bad); }
 .app { display: inline-flex; align-items: center; gap: 9px; }
 .sw { width: 10px; height: 10px; border-radius: 3px; background: var(--c, var(--ink3)); flex: none; }
 .who { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.who span:last-child { overflow: hidden; text-overflow: ellipsis; }
+/* Person: the name, and the chat app's user ID beneath it; long IDs (Discord, WhatsApp) wrap there. */
+.who-text { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.who-id { font: 12.5px/1.5 var(--mono); color: var(--ink2); }
 .initial { width: 28px; height: 28px; border-radius: 50%; background: var(--raise); color: var(--ink); display: grid; place-items: center; font-size: 13px; font-weight: 600; flex: none; text-transform: uppercase; }
 .tag { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--raise); color: var(--ink2); white-space: nowrap; }
 .tag.ok { background: var(--ok-wash); color: var(--ok); }
@@ -358,6 +362,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
   table.rows.stack td.r { grid-column: 2; grid-row: 1 / span 5; align-self: center; }
   table.rows.stack td[data-label]::before { content: attr(data-label) " "; color: var(--ink3); }
   .logview { height: 60vh; }
+  .toast { bottom: calc(72px + env(safe-area-inset-bottom)); }
   .tabbar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: #10141b; border-top: 1px solid var(--line); padding: 2px 4px env(safe-area-inset-bottom); }
   .tabbar a, .tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 56px; border: 0; background: none; color: var(--ink3); font-size: 11px; font-weight: 500; text-decoration: none; position: relative; cursor: pointer; }
   .tabbar svg { width: 21px; height: 21px; }
@@ -371,7 +376,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
-<body x-data="app()" x-init="init()" x-cloak>
+<body x-data="app()" x-cloak>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5L12 4l8.5 6.5"/><path d="M5.5 9.5V20h13V9.5"/></symbol>
   <symbol id="i-people" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20c.7-3.4 3.3-5.3 6.5-5.3s5.8 1.9 6.5 5.3"/><path d="M16.5 5a3.5 3.5 0 0 1 0 7"/><path d="M18.8 15.2c1.5.8 2.4 2.4 2.7 4.8"/></symbol>
@@ -485,7 +490,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
         <p class="empty" x-show="overview.loaded && !overview.available"><span x-text="overview.reason"></span> Its settings show here once it's running.</p>
         <template x-if="overview.available">
           <div>
-            <div class="sub">
+            <div class="subsec">
             <div class="sub-head"><h3>AI providers</h3><a class="aside to-hermes" href="/#/settings?tab=providers">Change in Hermes</a></div>
             <table class="rows stack">
               <thead><tr><th>Provider</th><th>Model</th><th class="r">Status</th></tr></thead>
@@ -497,7 +502,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
               </tbody>
             </table>
             </div>
-            <div class="sub">
+            <div class="subsec">
             <div class="sub-head"><h3>Chat apps</h3><a class="aside to-hermes" href="/#/connections?tab=messaging">Change in Hermes</a></div>
             <table class="rows stack">
               <thead><tr><th>App</th><th class="r">Status</th></tr></thead>
@@ -561,16 +566,14 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
       <div class="section">
         <div class="section-head"><h2>Waiting for approval</h2><span class="aside" x-show="pending.length"><span class="status warn"><span class="dot warn"></span><span x-text="pending.length + ' waiting'"></span></span></span></div>
         <p class="empty" x-show="!pending.length">No one is waiting. When someone new messages one of your bots, they show up here.</p>
-        <table class="rows stack fixed" x-show="pending.length">
-          <thead><tr><th class="w-person">Person</th><th class="w-app">App</th><th class="w-id">User ID</th><th class="w-when">Asked</th><th class="w-when">Expires</th><th class="r"></th></tr></thead>
+        <table class="rows stack people" x-show="pending.length">
+          <thead><tr><th>Person</th><th>App</th><th>Asked</th><th class="r"></th></tr></thead>
           <tbody>
             <template x-for="r in pending" :key="r.platform + r.code">
               <tr>
-                <td><span class="who"><span class="initial" x-text="initial(r.user_name || r.user_id)"></span><span x-text="r.user_name || r.user_id"></span></span></td>
+                <td><span class="who"><span class="initial" x-text="initial(r.user_name || r.user_id)"></span><span class="who-text"><span x-text="r.user_name || r.user_id"></span><span class="who-id" x-show="r.user_name" x-text="'ID ' + r.user_id"></span></span></span></td>
                 <td class="sub"><span class="app"><span class="sw" :style="'--c:' + platformColor(r.platform)"></span><span x-text="platformName(r.platform)"></span></span></td>
-                <td class="sub mono" data-label="ID" x-text="r.user_id"></td>
-                <td class="sub dim" data-label="Asked" x-text="ago(r.age_minutes)"></td>
-                <td class="sub dim" data-label="Expires" x-text="expiresIn(r.age_minutes)"></td>
+                <td class="sub dim"><span x-text="'Asked ' + ago(r.age_minutes)"></span><span class="sub-line" x-text="'Expires ' + expiresIn(r.age_minutes)"></span></td>
                 <td class="r"><span class="row-actions"><button class="btn sm quiet" @click="deny(r)">Deny</button><button class="btn sm primary" @click="approve(r)">Approve</button></span></td>
               </tr>
             </template>
@@ -580,14 +583,13 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
       <div class="section">
         <div class="section-head"><h2>Approved</h2><span class="aside dim" x-show="approved.length" x-text="approved.length + (approved.length === 1 ? ' person' : ' people')"></span></div>
         <p class="empty" x-show="!approved.length">Nobody yet. Message your bot and approve your own request first.</p>
-        <table class="rows stack fixed" x-show="approved.length">
-          <thead><tr><th class="w-person">Person</th><th class="w-app">App</th><th class="w-id">User ID</th><th class="w-date">Approved</th><th class="r"></th></tr></thead>
+        <table class="rows stack people" x-show="approved.length">
+          <thead><tr><th>Person</th><th>App</th><th>Approved</th><th class="r"></th></tr></thead>
           <tbody>
             <template x-for="u in approved" :key="u.platform + u.user_id">
               <tr>
-                <td><span class="who"><span class="initial" x-text="initial(u.user_name || u.user_id)"></span><span x-text="u.user_name || u.user_id"></span></span></td>
+                <td><span class="who"><span class="initial" x-text="initial(u.user_name || u.user_id)"></span><span class="who-text"><span x-text="u.user_name || u.user_id"></span><span class="who-id" x-show="u.user_name" x-text="'ID ' + u.user_id"></span></span></span></td>
                 <td class="sub"><span class="app"><span class="sw" :style="'--c:' + platformColor(u.platform)"></span><span x-text="platformName(u.platform)"></span></span></td>
-                <td class="sub mono" data-label="ID" x-text="u.user_id"></td>
                 <td class="sub dim" data-label="Approved" x-text="fmtDate(u.approved_at)"></td>
                 <td class="r"><button class="textbtn danger" @click="revoke(u)">Remove</button></td>
               </tr>
@@ -623,7 +625,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
           <button class="btn quiet" type="button" @click="loadBackupJobs()">Refresh</button>
         </div>
         <p class="note bad" x-show="backupStatusError || backupActionError" role="alert" x-text="backupActionError || backupStatusError"></p>
-        <div class="sub">
+        <div class="subsec">
         <div class="sub-head"><h3>Made by you</h3></div>
         <p class="lead">Download the ones you need: only your newest three are kept here.</p>
         <p class="empty" x-show="!backupJobs.length">None yet.</p>
@@ -667,7 +669,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
       <div class="section">
         <div class="section-head"><h2>Saved automatically</h2></div>
         <p class="lead">Made for you by the template. Each list keeps its newest three; older ones are removed to save space.</p>
-        <div class="sub">
+        <div class="subsec">
         <div class="sub-head"><h3>When a release first starts</h3></div>
         <p class="lead">Taken before a new release, or an earlier one you go back to, first touches your data.</p>
         <table class="rows stack fixed" x-show="automatic.length">
@@ -688,7 +690,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
         <p class="note bad" x-show="preUpgrade && !preUpgrade.available && preUpgrade.status === 'failed'" x-text="'The automatic backup before upgrading to Hermes ' + (preUpgrade?.to || '') + ' failed: ' + (preUpgrade?.reason || 'unknown error')"></p>
         <p class="empty" x-show="!automatic.length && !(preUpgrade && ['skipped', 'failed'].includes(preUpgrade.status))">None on this server yet. One is saved the first time a new release starts on your data.</p>
         </div>
-        <div class="sub">
+        <div class="subsec">
         <div class="sub-head"><h3>Before restores</h3></div>
         <table class="rows stack fixed" x-show="snapshots.length">
           <thead><tr><th class="w-date">Taken</th><th>Reason</th><th class="w-size">Size</th><th class="r w-size"></th></tr></thead>
@@ -718,13 +720,13 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
       </div>
       <div class="section">
         <div class="section-head"><h2>What a backup contains</h2></div>
-        <div class="sub"><div class="sub-head"><h3>Included</h3></div><ul class="marks yes">
+        <div class="subsec"><div class="sub-head"><h3>Included</h3></div><ul class="marks yes">
             <li><svg><use href="#i-check"/></svg>Settings, AI provider keys and sign-ins</li>
             <li><svg><use href="#i-check"/></svg>Chat app tokens and approved people</li>
             <li><svg><use href="#i-check"/></svg>Chats, memories and skills</li>
             <li><svg><use href="#i-check"/></svg>Scheduled jobs and every agent</li>
           </ul></div>
-        <div class="sub"><div class="sub-head"><h3>Not included</h3></div><ul class="marks no">
+        <div class="subsec"><div class="sub-head"><h3>Not included</h3></div><ul class="marks no">
             <li><svg><use href="#i-minus"/></svg>External memory services, such as Hindsight's cloud</li>
             <li><svg><use href="#i-minus"/></svg>Hindsight's local database (/data/.pg0)</li>
             <li><svg><use href="#i-minus"/></svg>Files outside Hermes' folder on the volume</li>
@@ -1142,7 +1144,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
         <div class="page-main">
       <div class="section">
         <div class="section-head"><h2>Getting started</h2></div>
-        <div class="sub">
+        <div class="subsec">
         <div class="sub-head"><h3>Choose an AI provider</h3></div>
         <ol class="guide">
           <li><a class="to-hermes" href="/">Open Hermes</a>. The first time, it asks you to connect a model provider.</li>
@@ -1152,7 +1154,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
           <li>Change it any time in Hermes: Settings → Providers. Home here shows what's set up.</li>
         </ol>
         </div>
-        <div class="sub">
+        <div class="subsec">
         <div class="sub-head"><h3>Connect a chat app (optional)</h3></div>
         <ol class="guide">
           <li>In Hermes, open <a class="to-hermes" href="/#/connections?tab=messaging">Connections → Messaging</a> and choose Telegram.</li>
@@ -1202,7 +1204,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
   <button type="button" :aria-current="(page === 'new' || page === 'help') ? 'page' : false" @click="moreOpen = true"><svg><use href="#i-more"/></svg>More</button>
 </nav>
 <div class="more" x-show="moreOpen" x-cloak @click.self="moreOpen = false" @keydown.escape.window="moreOpen = false">
-  <div class="more-sheet">
+  <div class="more-sheet" @click="if ($event.target.closest('a')) moreOpen = false">
     <a class="navlink" href="#new"><svg><use href="#i-new"/></svg>What's new</a>
     <a class="navlink" href="#help"><svg><use href="#i-help"/></svg>Help</a>
     <a class="navlink" href="https://github.com/praveen-ks-2001/hermes-agent-template/issues" target="_blank" rel="noopener"><svg><use href="#i-gh"/></svg>Report issue</a>
@@ -1284,9 +1286,10 @@ function app() {
         return { tone: 'bad', label: 'Needs attention', title: 'This agent is marked to run on another machine', text: s.run_elsewhere, detail: 'The marker usually comes from a restored backup. Remove the folder /data/.hermes/profiles_run_elsewhere/ in a Railway shell, then start Hermes.', actions: ['start', 'logs'] };
       }
       if (this.paused) {
-        return { tone: 'warn', label: 'Paused', title: 'Your bots are paused', text: 'Someone sent /pause in a chat or ran hermes pause. Bots refuse every message until you resume, and this survives a redeploy.', detail: this.pausedDetail(), actions: ['resume'] };
+        const off = this.hermesOff;
+        return { tone: 'warn', label: 'Paused', title: 'Your bots are paused', text: 'Someone sent /pause in a chat or ran hermes pause. Bots refuse every message until you resume, and this survives a redeploy.' + (off ? ' Hermes is also stopped.' : ''), detail: this.pausedDetail(), actions: off ? ['start', 'resume'] : ['resume'] };
       }
-      if (g.state === 'running' && g.webapp === 'unavailable') {
+      if ((g.state === 'running' || g.state === 'starting') && g.webapp === 'unavailable') {
         return { tone: 'bad', label: 'Pages down', title: "Hermes' pages are not answering", text: 'Hermes is running and your bots and scheduled jobs may still work, but its app is not answering. Check Logs for the reason; Restart usually fixes it.', detail: '', actions: ['restart', 'logs'] };
       }
       if (g.state === 'running') {
@@ -1412,6 +1415,7 @@ function app() {
     async loadStatus() {
       try {
         const r = await fetch('/setup/api/status');
+        if (r.status === 401) { location.href = '/setup/login?returnTo=/setup'; return; }   // e.g. signed out by a redeploy
         if (!r.ok) return;
         const d = await r.json();
         const cameUp = d.gateway?.state === 'running' && this.gw.state !== 'running';
@@ -1451,8 +1455,9 @@ function app() {
         const d = await r.json();
         const box = this.$refs.logbox;
         const atBottom = jump || !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
-        this.logs = d.lines || [];
-        this.logSources = d.sources || [];
+        const lines = d.lines || [];
+        const same = lines.length === this.logs.length && lines[0] === this.logs[0] && lines[lines.length - 1] === this.logs[this.logs.length - 1];
+        if (!same) { this.logs = lines; this.logSources = d.sources || []; }
         if (atBottom) this.$nextTick(() => this.scrollLogs(true));
       } catch {}
     },
@@ -1522,6 +1527,7 @@ function app() {
       this.loadStatus();
     },
     openHermes(e) {
+      if (this.status.preparation?.state === 'running') { e.preventDefault(); this.notify('Hermes is being prepared. It opens when that finishes.', false); return; }
       if (this.hermesOff) { e.preventDefault(); this.notify('Hermes is stopped. Start it on Home first.', false); }
     },
 

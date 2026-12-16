@@ -821,7 +821,7 @@ def guard(request: Request) -> Response | None:
         if (getattr(request, "method", "GET") not in {"GET", "HEAD", "OPTIONS"}
                 and preparation["state"] != "ready" and not recovery_restore
                 and request.url.path != "/setup/api/preparation/retry"):
-            return JSONResponse({"error": "Hermes preparation must finish before making changes. See Setup for progress.",
+            return JSONResponse({"error": "Hermes preparation must finish before making changes. Railway setup shows its progress.",
                                  "preparation": preparation["state"]}, status_code=503)
         return None
     accept = request.headers.get("accept", "").lower()
@@ -2546,6 +2546,11 @@ def _manual_backup_jobs_reconcile(jobs: list[dict]) -> list[dict]:
                        error="Backup was interrupted by a service restart. Create another backup.")
             _manual_backup_remove_artifact(job_id)
             changed = True
+        elif job["status"] == "expired" and archive.is_file():
+            # An older release (v1.0.3/1 and before) looks for these ZIPs on /tmp, so a
+            # rollback marks ours expired; back here the file is still on the volume.
+            job.update(status="ready", phase="ready", error=None)
+            changed = True
         elif job["status"] == "ready" and not archive.is_file() and job_id not in _manual_backup_downloads:
             # Made before v1.0.3/2 kept backups on the volume (the ZIP was on /tmp),
             # or its file was removed outside Railway setup.
@@ -2557,6 +2562,20 @@ def _manual_backup_jobs_reconcile(jobs: list[dict]) -> list[dict]:
         if _manual_backup_remove_artifact(job["id"]):     # older than the newest three
             jobs.remove(job)
             changed = True
+    # A folder no record lists (an older release dropped the record after a rollback,
+    # or a crash between the two writes) would hold a full copy forever. Start creates
+    # the folder and its record with no await between them, so a just-started job is
+    # never caught here; the age check is a second guard.
+    listed = {job["id"] for job in jobs} | {_manual_backup_active_id} | _manual_backup_downloads
+    if MANUAL_BACKUP_ROOT.is_dir() and not MANUAL_BACKUP_ROOT.is_symlink():
+        for folder in MANUAL_BACKUP_ROOT.iterdir():
+            try:
+                stale = now - folder.lstat().st_mtime > 300
+            except OSError:
+                continue
+            if (MANUAL_BACKUP_ID_RE.fullmatch(folder.name) and folder.name not in listed and stale
+                    and folder.is_dir() and not folder.is_symlink()):
+                shutil.rmtree(folder, ignore_errors=True)
     extra = len(jobs) - MANUAL_BACKUP_KEEP_RECORDS
     for job in [item for item in jobs if item["status"] in ("failed", "expired")][::-1]:   # oldest first
         if extra <= 0:
@@ -3193,7 +3212,7 @@ def _file_id(path: Path) -> tuple[int, int] | None:
 
 def _automatic_backups() -> list[tuple[Path, os.stat_result]]:
     """The automatic backups taken when a release first starts on existing data
-    (template_helpers/pre_upgrade_backup.py keeps the newest ten), newest first."""
+    (template_helpers/pre_upgrade_backup.py keeps the newest three), newest first."""
     from template_helpers.pre_upgrade_backup import ARCHIVE_GLOBS, ARCHIVE_RE
     found = []
     for pattern in ARCHIVE_GLOBS:
@@ -3232,7 +3251,10 @@ async def api_backup_snapshots(request: Request) -> Response:
     automatic = []
     for path, st in _automatic_backups():
         parts = _ARCHIVE_PARTS.search(path.name)
-        taken = (calendar.timegm(time.strptime(parts.group(1), "%Y%m%dT%H%M%SZ")) if parts else st.st_mtime)
+        try:
+            taken = calendar.timegm(time.strptime(parts.group(1), "%Y%m%dT%H%M%SZ")) if parts else st.st_mtime
+        except ValueError:
+            taken = st.st_mtime
         automatic.append({"name": path.name, "size": st.st_size, "created_at": taken,
                           "to": _display_release(parts.group(2)) if parts else None})
     return JSONResponse({"snapshots": out, "automatic": automatic})
@@ -3467,7 +3489,7 @@ async def api_backup_restore(request: Request) -> Response:
                     # every other file is restored, so do not keep Hermes off over it.
                     rc = 0
                     note = ("Restored, except some files a memory provider keeps outside Hermes' folder; "
-                            "check that provider in Setup after Hermes starts.")
+                            "check that provider in Hermes after it starts.")
                     warning = f"{warning} {note}" if warning else note
             if rc != 0 and _import_changed_nothing(rc, output):
                 # Nothing was written, so the live home is exactly as it was:
@@ -3901,7 +3923,9 @@ async def route_setup_asset(request: Request) -> Response:
 # same-origin script to the Webapp's page, and the script puts a "Railway setup"
 # item in Hermes' menu (templates/assets/hermes-link.js). Its CSP allows script-src
 # 'self' and blocks inline code, hence a file. Only the app shell (the page
-# holding Hermes' #root) is touched: handoff pages carry a nonce-only policy.
+# holding Hermes' #root) is touched: handoff pages carry a nonce-only policy, and
+# files people download (Content-Disposition, anything under /api/) are never
+# changed, even an index.html an agent wrote that also holds a #root div.
 WEBAPP_SHELL_MARKER = b'<div id="root"'
 WEBAPP_SHELL_MAX_BYTES = 512 * 1024
 
@@ -4010,7 +4034,8 @@ async def _proxy_to_webapp(request: Request) -> Response:
         print(f"[proxy] {request.method} {request.url.path} -> {upstream.status_code} "
               f"body={content[:200].decode('utf-8', errors='replace')!r}", flush=True)
         response = Response(content=content, status_code=upstream.status_code)
-    elif document and upstream.status_code == 200 and _small_html(upstream):
+    elif (document and upstream.status_code == 200 and _small_html(upstream)
+          and not request.url.path.startswith("/api/") and "content-disposition" not in upstream.headers):
         content = await upstream.aread()   # decoded, whatever encoding Hermes chose
         await upstream.aclose()
         patched = _with_setup_link(content)
