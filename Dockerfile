@@ -107,7 +107,7 @@ ENV PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:${PATH}" \
 RUN mkdir -p /data/.hermes && \
     printf '%s\n' 'case ":$PATH:" in *:/opt/hermes/bin:*) ;; *) PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:$PATH" ;; esac' \
         'export PATH' > /etc/profile.d/hermes.sh
-# ── gldnlab fork: the ONLY change from upstream ──────────────────────────────
+# ── gldnlab fork: the ONLY changes from upstream (two blocks) ────────────────
 # Claude Code CLI for the claude-subscription-directsdk-experimental provider
 # plugin (installed by the operator onto the /data volume). The plugin shells
 # out to `claude`, so the CLI must be in the image. Uses Anthropic's native
@@ -119,6 +119,18 @@ RUN curl -fsSL https://claude.ai/install.sh | HOME=/root bash -s "${CLAUDE_CODE_
     install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude && \
     rm -rf /root/.local /root/.claude /root/.claude.json && \
     claude --version
+
+# Shared libraries Hermes' pinned Chromium needs (browser tool). Hermes stages
+# Chromium onto the volume at runtime, but the template image lacks its system
+# libs, so the browser exited 127 ("libglib-2.0.so.0 not found"). Same package
+# list as Hermes' official v0.23.4 Dockerfile (the ldd "not found" set).
+RUN apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+        libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
+        libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 \
+        libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 \
+        libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
+    rm -rf /var/lib/apt/lists/*
 
 COPY server.py /app/server.py
 COPY template_helpers/ /app/template_helpers/

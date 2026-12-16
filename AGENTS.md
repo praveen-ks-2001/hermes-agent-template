@@ -4,7 +4,7 @@ This is gldnlab's fork of praveen-ks-2001/hermes-agent-template. It deploys real
 
 ## What this fork adds over upstream
 
-Since 2026-12-06 (Hermes v0.23.4) the fork is **upstream + one Dockerfile block**: the Claude Code CLI install (look for "gldnlab fork" in the Dockerfile), needed by the `claude-subscription-directsdk-experimental` provider plugin. Keep it that way — every other difference makes the next upstream merge painful.
+Since 2026-12-06 (Hermes v0.23.4) the fork is **upstream + Dockerfile blocks in the "gldnlab fork" section**: (1) the Claude Code CLI install, needed by the `claude-subscription-directsdk-experimental` provider plugin; (2) since 2026-12-15, the shared libraries Hermes' Chromium needs for the browser tool (upstream template omits them; package list copied from Hermes' official Dockerfile). Keep it that way — every other difference makes the next upstream merge painful.
 
 Dropped in that upgrade (no longer needed):
 - `HERMES_EXTRA_PROFILES` multi-profile supervision. Hermes' default gateway multiplexes every named profile itself (`gateway.multiplex_profiles`), and no profile uses `gateway.standalone`. The env var is still set on Owners/Team but is now ignored.
