@@ -21,7 +21,8 @@ release.
 - WhatsApp now pairs from Hermes' terminal (top-right ⌄ menu → Terminal, run `hermes whatsapp`). Its helper is pre-installed, so pairing, and the first connection after a redeploy, no longer wait minutes for a download.
 
 ### Improvements
-- The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes' own menu has a Setup item that leads back to it.
+- The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes' own menu has a Railway setup item that leads back to it.
+- While Hermes is starting, stopped or not answering, its address shows what is happening and the latest log lines, ready to screenshot into an issue.
 - The first start of this release takes an automatic backup of your data before anything changes, like a Hermes upgrade does; download it from Backups if you may want to go back. Redeploying the same release never takes a second one.
 - AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup's forms did. Railway setup's Home shows what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.
 - Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.
@@ -31,6 +32,7 @@ release.
 - Home warns when Hermes is running but its pages are not answering, a state Hermes itself only logs; a restart Hermes asks for (its own Restart button, `/restart`) is no longer counted as a crash.
 
 ### Bug fixes
+- Automatic backups taken when a release first starts are no longer listed as safety copies before a restore, and restores no longer delete them or crowd out real safety copies; every kept one can be downloaded.
 - Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.
 
 ---

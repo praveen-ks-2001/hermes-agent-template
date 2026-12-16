@@ -26,6 +26,7 @@
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
   --top: 56px;
+  --indent: 22px;   /* each heading level sets what's under it this far in */
 }
 * { box-sizing: border-box; }
 [x-cloak] { display: none !important; }
@@ -46,8 +47,9 @@ code { background: var(--raise); border-radius: 5px; padding: 1px 5px; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.primary { background: var(--indigo); border-color: var(--indigo); color: #fff; }
 .btn.primary:hover:not(:disabled) { background: #5466f7; }
-.btn.hermes { background: var(--hermes-wash); border-color: var(--hermes-line); color: var(--hermes); }
-.btn.hermes:hover { border-color: var(--hermes); }
+/* The way into Hermes: the one solid sky button, so it is easy to find. */
+.btn.hermes { background: var(--hermes); border-color: var(--hermes); color: #04212c; font-weight: 600; }
+.btn.hermes:hover { background: #82d6f5; border-color: #82d6f5; }
 .btn.hermes.is-off { opacity: .45; }
 .btn.quiet { background: transparent; border-color: transparent; color: var(--ink2); padding: 0 10px; }
 .btn.quiet:hover:not(:disabled) { color: var(--ink); background: var(--raise); }
@@ -100,16 +102,36 @@ code { background: var(--raise); border-radius: 5px; padding: 1px 5px; }
   @keyframes beat { 0% { box-shadow: 0 0 0 0 rgba(63,185,80,.55); } 70% { box-shadow: 0 0 0 7px rgba(63,185,80,0); } 100% { box-shadow: 0 0 0 0 rgba(63,185,80,0); } }
 }
 
-.content { padding: 32px 48px 80px; max-width: 940px; width: 100%; }
+/* Pages use the width they get (capped only on very wide screens); long text keeps a readable line length. */
+.content { padding: 32px 44px 80px; max-width: 1640px; width: 100%; }
 h1 { font-size: 24px; line-height: 1.25; font-weight: 600; margin: 0 0 6px; letter-spacing: -.005em; }
-.page-intro { color: var(--ink2); margin: 0 0 26px; max-width: 66ch; }
+.page-intro { color: var(--ink2); margin: 0 0 26px; max-width: 80ch; }
 .section { padding: 26px 0; border-top: 1px solid var(--line); }
-.page > .section:first-of-type { border-top: 0; padding-top: 0; }
-.section.after-band { margin-top: 30px; }
+/* Hierarchy: what sits under a heading starts one indent step further in. */
+.section { padding-left: var(--indent); }
+.section > .section-head { margin-left: calc(-1 * var(--indent)); }
+.sub { padding-left: var(--indent); }
+.sub + .sub { margin-top: 24px; }
+.sub > .sub-head { margin-left: calc(-1 * var(--indent)); }
+.sub:first-child > .sub-head, .section-head + .sub > .sub-head { margin-top: 4px; }
+.section.ready { margin-top: 30px; padding-top: 0; border-top: 0; }
+/* Two columns when there is room: what you act on, and what supports it on the right. */
+.page-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+.page-main > .section:first-child, .page-aside > .section:first-child { border-top: 0; padding-top: 0; }
+.page-aside { --indent: 14px; margin-top: 8px; padding-top: 26px; border-top: 1px solid var(--line); }
+.home-grid { margin-top: 30px; }
+.section.ready + .home-grid { margin-top: 26px; }
+.news-grid .page-aside { display: none; }
+@media (min-width: 1280px) {
+  .page-grid { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); column-gap: 48px; align-items: start; }
+  .page-aside { margin-top: 0; padding: 0 0 0 32px; border-top: 0; border-left: 1px solid var(--line); }
+  .news-grid { align-items: stretch; }
+  .news-grid .page-aside { display: block; }
+}
 .section-head { display: flex; align-items: baseline; gap: 16px; margin-bottom: 14px; }
 .section-head h2 { font-size: 17px; font-weight: 600; margin: 0; flex: 1; }
 .section-head .aside { font-size: 13.5px; }
-.lead { margin: -6px 0 14px; color: var(--ink2); max-width: 66ch; }
+.lead { margin: -6px 0 14px; color: var(--ink2); max-width: 80ch; }
 .sub-head { display: flex; align-items: baseline; gap: 12px; margin: 18px 0 8px; }
 .sub-head h3, h3 { font-size: 13.5px; font-weight: 600; color: var(--ink2); margin: 18px 0 8px; }
 .sub-head h3 { margin: 0; flex: 1; }
@@ -133,7 +155,7 @@ a.v.tpl:hover { text-decoration-color: var(--tpl); }
 .band-main { flex: 1; min-width: 0; }
 .band .band-title { font-size: 26px; line-height: 1.2; font-weight: 600; margin: 0 0 6px; letter-spacing: -.01em; display: flex; align-items: center; gap: 12px; }
 .band .band-title .dot { width: 10px; height: 10px; }
-.band p { margin: 0; color: var(--ink2); max-width: 62ch; }
+.band p { margin: 0; color: var(--ink2); max-width: 80ch; }
 .band p + p { margin-top: 6px; }
 .band-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
 .facts { display: grid; grid-template-columns: repeat(3, minmax(0, max-content)); gap: 6px 44px; margin: 18px 0 0; padding: 16px 0 0; border-top: 1px solid var(--line); }
@@ -180,11 +202,15 @@ td .sub-line.bad { color: var(--bad); }
 .meter { height: 6px; width: 180px; max-width: 100%; border-radius: 3px; background: var(--raise); overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 10px; }
 .meter > span { display: block; height: 100%; background: var(--ok); }
 .meter.warn > span { background: var(--warn); } .meter.bad > span { background: var(--bad); }
-dl.kv { display: grid; grid-template-columns: 170px minmax(0, 1fr); margin: 0; }
-dl.kv dt, dl.kv dd { margin: 0; padding: 11px 0; border-bottom: 1px solid var(--line); }
-dl.kv dt { color: var(--ink2); }
-dl.kv > :nth-last-child(-n+2) { border-bottom: 0; }
-.note { margin: 10px 0 0; color: var(--ink2); font-size: 13.5px; max-width: 70ch; }
+/* Server, as its own vertical list. */
+.facts-list { margin: 0; }
+.facts-list > div { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.facts-list > div:first-child { padding-top: 2px; }
+.facts-list > div:last-child { border-bottom: 0; }
+.facts-list dt { color: var(--ink2); font-size: 13.5px; margin: 0 0 4px; }
+.facts-list dd { margin: 0; }
+.meter.wide { display: block; width: 100%; max-width: 380px; margin: 6px 0 8px; }
+.note { margin: 10px 0 0; color: var(--ink2); font-size: 13.5px; max-width: 80ch; }
 .note.warn { color: var(--warn); } .note.bad { color: var(--bad); }
 
 /* People: how access works, as the three steps it really is. */
@@ -224,8 +250,7 @@ ol.guide { margin: 0; padding-left: 20px; }
 ol.guide li { padding: 4px 0 4px 4px; }
 ol.guide li::marker { color: var(--ink3); }
 ol.guide .aside { display: block; color: var(--ink2); font-size: 14px; }
-.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; }
-ul.plain { margin: 0; padding-left: 18px; color: var(--ink2); max-width: 70ch; }
+ul.plain { margin: 0; padding-left: 18px; color: var(--ink2); max-width: 80ch; }
 ul.plain li { padding: 3px 0; }
 ul.marks { list-style: none; margin: 0; padding: 0; }
 ul.marks li { display: flex; gap: 10px; align-items: flex-start; padding: 3px 0; color: var(--ink2); }
@@ -261,7 +286,7 @@ details.qa summary { cursor: pointer; list-style: none; padding: 12px 0; font-we
 details.qa summary::-webkit-details-marker { display: none; }
 details.qa summary::after { content: "+"; color: var(--ink3); font-weight: 400; }
 details.qa[open] summary::after { content: "−"; }
-details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
+details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 80ch; }
 
 /* What's new: the dot says what kind of release it was (filled sky: a Hermes
    upgrade, release /1; hollow violet: a template update on the same Hermes,
@@ -272,7 +297,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
 .key.major { background: var(--hermes); border-color: var(--hermes); }
 .timeline { position: relative; padding-left: 28px; }
 .timeline::before { content: ""; position: absolute; left: 6px; top: 8px; bottom: 8px; width: 1px; background: var(--line2); }
-.changelog-entry { position: relative; padding: 0 0 34px; }
+.changelog-entry { position: relative; padding: 0 0 34px; scroll-margin-top: calc(var(--top) + 20px); }
 .changelog-entry::before { content: ""; position: absolute; left: -27px; top: 6px; width: 13px; height: 13px; border-radius: 50%; background: var(--night); border: 2px solid var(--tpl); box-sizing: border-box; }
 .changelog-entry.major::before { background: var(--hermes); border-color: var(--hermes); }
 .changelog-date { font-size: 18px; font-weight: 600; margin: 0; }
@@ -280,9 +305,16 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
 .changelog-meta > span { display: inline-flex; align-items: center; gap: 8px; }
 .changelog-group { font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
 .changelog-group.from-hermes { color: var(--hermes); } .changelog-group.from-tpl { color: var(--tpl); }
-.changelog-list { margin: 0; padding-left: 18px; color: var(--ink2); max-width: 72ch; }
+.changelog-list { margin: 0; padding-left: 18px; color: var(--ink2); max-width: 88ch; }
 .changelog-list li { padding: 2px 0; }
 .changelog-list strong { color: var(--ink); font-weight: 500; }
+.release-index { position: sticky; top: calc(var(--top) + 24px); max-height: calc(100vh - var(--top) - 48px); overflow-y: auto; }
+.index-head { font-size: 13.5px; font-weight: 600; color: var(--ink2); margin: 0 0 8px; }
+.index-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: none; cursor: pointer; text-align: left; color: var(--ink2); font-size: 13.5px; }
+.index-row:hover { background: var(--raise); color: var(--ink); }
+.index-row .key { flex: none; }
+.index-row .index-date { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.index-row .chip { font-size: 11.5px; height: 20px; }
 
 .tabbar, .more { display: none; }
 .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
@@ -310,9 +342,8 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
   .band .band-title { font-size: 22px; }
   .band-top { flex-direction: column; gap: 12px; }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
-  .two-col { grid-template-columns: 1fr; gap: 18px; }
-  dl.kv { grid-template-columns: 120px minmax(0, 1fr); }
-  dl.kv dd .meter { display: block; width: 100%; margin: 7px 0 6px; }
+  :root { --indent: 10px; }
+  .page-aside { --indent: 10px; }
   .flow { grid-template-columns: 1fr; gap: 18px; }
   .flow li { padding: 2px 0 0 44px; }
   .flow li:not(:last-child)::after { top: 34px; left: 14px; right: auto; bottom: -14px; width: 1px; height: auto; }
@@ -370,7 +401,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
   <div class="credit top-credit">Made with <span class="heart" aria-label="love">♥</span> by <a href="https://github.com/praveen-ks-2001" target="_blank" rel="noopener"><img src="/setup/assets/heimdall.svg" alt="">Heimdall</a></div>
   <div class="top-right">
     <a class="toplink" href="https://github.com/praveen-ks-2001/hermes-agent-template/issues" target="_blank" rel="noopener">Report issue</a>
-    <a class="btn hermes sm" :class="{'is-off': hermesOff}" href="/" @click="openHermes($event)">Open Hermes</a>
+    <a class="btn hermes" :class="{'is-off': hermesOff}" href="/" @click="openHermes($event)">Open Hermes</a>
   </div>
 </header>
 
@@ -410,6 +441,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
             <p x-show="health.detail" x-text="health.detail"></p>
           </div>
           <div class="band-actions">
+            <a class="btn hermes" x-show="health.actions.includes('open')" href="/" @click="openHermes($event)">Open Hermes</a>
             <button class="btn primary" x-show="health.actions.includes('resume')" @click="resumeBot()" :disabled="busy">Resume</button>
             <button class="btn primary" x-show="health.actions.includes('start')" @click="startGw()" :disabled="busy">Start Hermes</button>
             <button class="btn primary" x-show="health.actions.includes('retry')" @click="retryPreparation()" :disabled="busy">Retry preparation</button>
@@ -436,7 +468,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
         </template>
       </div>
 
-      <div class="section after-band" x-show="overview.available && !overview.providers.length">
+      <div class="section ready" x-show="overview.available && !overview.providers.length">
         <div class="section-head"><h2>Get Hermes ready</h2><span class="aside dim" x-text="stepsDone + ' of 3 done'"></span></div>
         <ol class="steps">
           <li :class="{done: overview.providers.length > 0}"><span class="num" x-text="overview.providers.length ? '✓' : '1'"></span><div><div class="t">Choose an AI provider</div><div class="d">Hermes asks for one when you open it: sign in with an account such as Nous Portal or ChatGPT, or paste an API key.</div></div><div><a class="btn sm hermes" href="/" @click="openHermes($event)" x-show="!overview.providers.length">Open Hermes</a></div></li>
@@ -445,12 +477,15 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
         </ol>
       </div>
 
-      <div class="section after-band">
+      <div class="page-grid home-grid">
+        <div class="page-main">
+      <div class="section">
         <div class="section-head"><h2>Set up in Hermes</h2><button class="textbtn aside" type="button" @click="loadOverview(true)" :disabled="overview.loading" x-text="overview.loading ? 'Refreshing…' : 'Refresh'"></button></div>
         <p class="empty" x-show="!overview.loaded">Reading Hermes' settings…</p>
         <p class="empty" x-show="overview.loaded && !overview.available"><span x-text="overview.reason"></span> Its settings show here once it's running.</p>
         <template x-if="overview.available">
           <div>
+            <div class="sub">
             <div class="sub-head"><h3>AI providers</h3><a class="aside to-hermes" href="/#/settings?tab=providers">Change in Hermes</a></div>
             <table class="rows stack">
               <thead><tr><th>Provider</th><th>Model</th><th class="r">Status</th></tr></thead>
@@ -461,7 +496,9 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
                 <tr x-show="!overview.providers.length"><td colspan="3" class="empty">None yet. Hermes asks for one when you open it.</td></tr>
               </tbody>
             </table>
-            <div class="sub-head" style="margin-top:22px"><h3>Chat apps</h3><a class="aside to-hermes" href="/#/connections?tab=messaging">Change in Hermes</a></div>
+            </div>
+            <div class="sub">
+            <div class="sub-head"><h3>Chat apps</h3><a class="aside to-hermes" href="/#/connections?tab=messaging">Change in Hermes</a></div>
             <table class="rows stack">
               <thead><tr><th>App</th><th class="r">Status</th></tr></thead>
               <tbody>
@@ -471,6 +508,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
                 <tr x-show="!overview.connections.length"><td colspan="2" class="empty">No chat apps yet. You can still chat in Hermes' app.</td></tr>
               </tbody>
             </table>
+            </div>
           </div>
         </template>
       </div>
@@ -488,16 +526,20 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
         </table>
       </div>
 
-      <div class="section">
-        <div class="section-head"><h2>Server</h2></div>
-        <dl class="kv">
-          <dt>Disk space</dt>
-          <dd><template x-if="status.disk"><span><span class="meter" :class="diskTone"><span :style="'width:' + diskPct + '%'"></span></span><span x-text="fmtBytes(status.disk.used) + ' of ' + fmtBytes(status.disk.total) + ' used (' + diskPct + '%)'"></span></span></template><span class="dim" x-show="!status.disk">Unknown</span></dd>
-          <dt>Chat history</dt>
-          <dd><span class="status" :class="storage.tone"><span class="dot" :class="storage.tone"></span><span x-text="storage.text"></span></span></dd>
-          <dt>Backups saved</dt>
-          <dd><span x-show="savedBackups.count"><span x-text="savedBackups.count + ' on this server, the latest on ' + fmtDay(savedBackups.latest)"></span> <a href="#backups" style="margin-left:8px">View</a></span><span class="dim" x-show="!savedBackups.count">None yet. One is saved automatically before each upgrade.</span></dd>
-        </dl>
+        </div>
+        <aside class="page-aside">
+          <div class="section">
+            <div class="section-head"><h2>Server</h2></div>
+            <dl class="facts-list">
+              <div><dt>Disk space</dt>
+                <dd><template x-if="status.disk"><div><span class="meter wide" :class="diskTone"><span :style="'width:' + diskPct + '%'"></span></span><span x-text="fmtBytes(status.disk.used) + ' of ' + fmtBytes(status.disk.total) + ' used (' + diskPct + '%)'"></span></div></template><span class="dim" x-show="!status.disk">Unknown</span></dd></div>
+              <div><dt>Chat history</dt>
+                <dd><span class="status" :class="storage.tone"><span class="dot" :class="storage.tone"></span><span x-text="storage.text"></span></span></dd></div>
+              <div><dt>Backups saved</dt>
+                <dd><span x-show="savedBackups.count"><span x-text="savedBackups.count + ' on this server, the latest on ' + fmtDay(savedBackups.latest) + '.'"></span> <a href="#backups">View</a></span><span class="dim" x-show="!savedBackups.count">None yet. One is saved automatically before each upgrade.</span></dd></div>
+            </dl>
+          </div>
+        </aside>
       </div>
     </section>
 
@@ -505,6 +547,8 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
     <section class="page" x-show="page === 'people'" x-cloak>
       <h1>People</h1>
       <p class="page-intro">Your bots only answer people you've approved. Approval is per chat app: someone approved on Telegram still needs approving on Discord.</p>
+      <div class="page-grid">
+        <div class="page-main">
       <div class="section">
         <div class="section-head"><h2>How someone gets access</h2></div>
         <ol class="flow">
@@ -551,6 +595,8 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
           </tbody>
         </table>
       </div>
+        </div>
+        <aside class="page-aside">
       <div class="section">
         <div class="section-head"><h2>Good to know</h2></div>
         <ul class="plain">
@@ -559,12 +605,16 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
           <li>This page covers your main agent. Requests for your other agents are approved in Hermes.</li>
         </ul>
       </div>
+        </aside>
+      </div>
     </section>
 
     <!-- ── Backups ──────────────────────────────────────────────────────── -->
     <section class="page" x-show="page === 'backups'" x-cloak>
       <h1>Backups</h1>
       <p class="page-intro">A backup is one .zip with your chats, memories, settings, keys and approved people. It isn't encrypted, so keep it somewhere private.</p>
+      <div class="page-grid">
+        <div class="page-main">
       <div class="section">
         <div class="section-head"><h2>Make a backup</h2></div>
         <p class="lead">Takes a fresh copy of everything Hermes has stored. When it's ready, download it and keep it off this server.</p>
@@ -613,23 +663,29 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
       <div class="section">
         <div class="section-head"><h2>Saved automatically</h2></div>
         <p class="lead">The template keeps these on this server for you. Download one before you need it: a copy kept only on this server is lost with its volume.</p>
-        <h3>Before upgrades</h3>
-        <table class="rows stack fixed" x-show="preUpgrade && preUpgrade.available">
+        <div class="sub">
+        <div class="sub-head"><h3>When a release first starts</h3></div>
+        <p class="lead">Taken before a new release, or an earlier one you go back to, first touches your data. The newest ten are kept.</p>
+        <table class="rows stack fixed" x-show="automatic.length">
           <thead><tr><th class="w-date">Taken</th><th>Reason</th><th class="w-size">Size</th><th class="r w-size"></th></tr></thead>
           <tbody>
-            <tr>
-              <td x-text="preUpgrade ? fmtDay(preUpgrade.started_at) : ''"></td>
-              <td class="sub">Before upgrading to <span class="chip hermes" x-text="'Hermes ' + (preUpgrade?.to || '')"></span></td>
-              <td class="sub" x-text="preUpgrade ? fmtBytes(preUpgrade.size) : ''"></td>
-              <td class="r"><a class="textbtn" href="/setup/api/backup/pre-upgrade/download">Download</a></td>
-            </tr>
+            <template x-for="(b, i) in automatic" :key="b.name">
+              <tr>
+                <td><span x-text="fmtDate(b.created_at)"></span><span class="sub-line" x-show="i === 0">Latest</span></td>
+                <td class="sub">Before switching to <span class="chip hermes" x-text="'Hermes ' + (b.to || '')"></span></td>
+                <td class="sub" x-text="fmtBytes(b.size)"></td>
+                <td class="r"><a class="textbtn" :href="'/setup/api/backup/automatic/' + encodeURIComponent(b.name)">Download</a></td>
+              </tr>
+            </template>
           </tbody>
         </table>
         <p class="note warn" x-show="preUpgrade?.available && preUpgrade?.status === 'incomplete'" x-text="'Some files could not be included: ' + (preUpgrade?.warnings || []).slice(0, 3).join('; ')"></p>
         <p class="note warn" x-show="preUpgrade && !preUpgrade.available && preUpgrade.status === 'skipped'" x-text="'No automatic backup was made before upgrading to Hermes ' + (preUpgrade?.to || '') + ': the volume needed ' + fmtBytes(preUpgrade?.needed_bytes) + ' free and had ' + fmtBytes(preUpgrade?.free_bytes) + '.'"></p>
         <p class="note bad" x-show="preUpgrade && !preUpgrade.available && preUpgrade.status === 'failed'" x-text="'The automatic backup before upgrading to Hermes ' + (preUpgrade?.to || '') + ' failed: ' + (preUpgrade?.reason || 'unknown error')"></p>
-        <p class="empty" x-show="!preUpgrade || (!preUpgrade.available && preUpgrade.status !== 'skipped' && preUpgrade.status !== 'failed')">None on this server. One is saved before each upgrade that finds data from an earlier release.</p>
-        <h3 style="margin-top:22px">Before restores</h3>
+        <p class="empty" x-show="!automatic.length && !(preUpgrade && ['skipped', 'failed'].includes(preUpgrade.status))">None on this server yet. One is saved the first time a new release starts on your data.</p>
+        </div>
+        <div class="sub">
+        <div class="sub-head"><h3>Before restores</h3></div>
         <table class="rows stack fixed" x-show="snapshots.length">
           <thead><tr><th class="w-date">Taken</th><th>Reason</th><th class="w-size">Size</th><th class="r w-size"></th></tr></thead>
           <tbody>
@@ -639,7 +695,15 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
           </tbody>
         </table>
         <p class="empty" x-show="!snapshots.length">None yet. One is taken automatically before every restore.</p>
+        </div>
       </div>
+      <div class="section">
+        <div class="section-head"><h2 class="danger-title">Reset Hermes' settings</h2></div>
+        <p class="lead">For when a setting stops Hermes from starting. Settings, keys and sign-ins are set aside on the server, not deleted, and Hermes starts from its defaults. Chats, memories and skills stay. Restoring a backup is the gentler fix.</p>
+        <button class="btn danger" @click="resetConfig()" :disabled="busy">Reset settings…</button>
+      </div>
+        </div>
+        <aside class="page-aside">
       <div class="section">
         <div class="section-head"><h2>Go back to an earlier release</h2></div>
         <ol class="howto">
@@ -650,25 +714,20 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
       </div>
       <div class="section">
         <div class="section-head"><h2>What a backup contains</h2></div>
-        <div class="two-col">
-          <div><h3>Included</h3><ul class="marks yes">
+        <div class="sub"><div class="sub-head"><h3>Included</h3></div><ul class="marks yes">
             <li><svg><use href="#i-check"/></svg>Settings, AI provider keys and sign-ins</li>
             <li><svg><use href="#i-check"/></svg>Chat app tokens and approved people</li>
             <li><svg><use href="#i-check"/></svg>Chats, memories and skills</li>
             <li><svg><use href="#i-check"/></svg>Scheduled jobs and every agent</li>
           </ul></div>
-          <div><h3>Not included</h3><ul class="marks no">
+        <div class="sub"><div class="sub-head"><h3>Not included</h3></div><ul class="marks no">
             <li><svg><use href="#i-minus"/></svg>External memory services, such as Hindsight's cloud</li>
             <li><svg><use href="#i-minus"/></svg>Hindsight's local database (/data/.pg0)</li>
             <li><svg><use href="#i-minus"/></svg>Files outside Hermes' folder on the volume</li>
           </ul></div>
-        </div>
         <p class="note">A memory plugin that isn't working when you back up can leave its files out, so check your memory settings in Hermes first.</p>
       </div>
-      <div class="section">
-        <div class="section-head"><h2 class="danger-title">Reset Hermes' settings</h2></div>
-        <p class="lead">For when a setting stops Hermes from starting. Settings, keys and sign-ins are set aside on the server, not deleted, and Hermes starts from its defaults. Chats, memories and skills stay. Restoring a backup is the gentler fix.</p>
-        <button class="btn danger" @click="resetConfig()" :disabled="busy">Reset settings…</button>
+        </aside>
       </div>
     </section>
 
@@ -683,7 +742,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
         <button class="btn sm" type="button" @click="downloadLogs()">Download</button>
       </div>
       <div class="logview" x-ref="logbox" role="log" x-html="logHtml"></div>
-      <div class="logkey"><span><span class="src h">hermes</span>Hermes itself: your bots, chats and its app</span><span><span class="src t">setup</span>This page: starting Hermes, backups, sign-in</span></div>
+      <div class="logkey"><span><span class="src h">hermes</span>Hermes itself: your bots, chats and its app</span><span><span class="src t">setup</span>Railway setup's own notes: Hermes exiting, restarting or not answering</span></div>
     </section>
 
     <!-- ── What's new ───────────────────────────────────────────────────── -->
@@ -697,6 +756,8 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
     <section class="page" x-show="page === 'new'" x-cloak>
       <h1>What's new</h1>
       <p class="page-intro">Changes to this template, newest first. <span class="chip tpl">main</span> always has the latest release. To stay on one Hermes version, point your Railway service at that release's branch and redeploy, picking the highest number for that version. Going back to an older branch doesn't undo changes already made to your data: restore the backup taken before the upgrade for that.</p>
+      <div class="page-grid news-grid">
+        <div class="page-main">
       <div class="legend"><span><i class="key major"></i>Hermes upgrade (branch ending in /1)</span><span><i class="key"></i>Template update on the same Hermes (/2 and up)</span></div>
       <div class="timeline">
         <div class="changelog-entry minor">
@@ -711,7 +772,8 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
           </ul>
           <h3 class="changelog-group from-tpl">Improvements</h3>
           <ul class="changelog-list">
-            <li>The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes’ own menu has a Setup item that leads back to it.</li>
+            <li>The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes’ own menu has a Railway setup item that leads back to it.</li>
+            <li>While Hermes is starting, stopped or not answering, its address shows what is happening and the latest log lines, ready to screenshot into an issue.</li>
             <li>The first start of this release takes an automatic backup of your data before anything changes, like a Hermes upgrade does; download it from Backups if you may want to go back. Redeploying the same release never takes a second one.</li>
             <li>AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup’s forms did. Railway setup’s Home shows what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.</li>
             <li>Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.</li>
@@ -722,6 +784,7 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
           </ul>
           <h3 class="changelog-group from-tpl">Bug fixes</h3>
           <ul class="changelog-list">
+            <li>Automatic backups taken when a release first starts are no longer listed as safety copies before a restore, and restores no longer delete them or crowd out real safety copies; every kept one can be downloaded.</li>
             <li>Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.</li>
           </ul>
         </div>
@@ -1054,15 +1117,28 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
           </ul>
         </div>
       </div>
+        </div>
+        <aside class="page-aside">
+          <nav class="release-index" aria-label="Releases">
+            <div class="index-head">Releases</div>
+            <template x-for="r in releases" :key="r.id">
+              <button type="button" class="index-row" @click="jumpTo(r.id)"><i class="key" :class="{major: r.major}"></i><span class="index-date" x-text="r.date"></span><span class="chip tpl" x-text="r.branch"></span></button>
+            </template>
+          </nav>
+        </aside>
+      </div>
     </section>
 
     <!-- ── Help ─────────────────────────────────────────────────────────── -->
     <section class="page" x-show="page === 'help'" x-cloak>
       <h1>Help</h1>
       <p class="page-intro">Getting started, where to learn Hermes, answers to common problems, and how to reach the template's author.</p>
+      <div class="page-grid">
+        <div class="page-main">
       <div class="section">
         <div class="section-head"><h2>Getting started</h2></div>
-        <h3>Choose an AI provider</h3>
+        <div class="sub">
+        <div class="sub-head"><h3>Choose an AI provider</h3></div>
         <ol class="guide">
           <li><a class="to-hermes" href="/">Open Hermes</a>. The first time, it asks you to connect a model provider.</li>
           <li>Sign in with an account (Nous Portal, or a ChatGPT subscription under Other providers): Hermes shows a short code to confirm and connects by itself.</li>
@@ -1070,7 +1146,9 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
             <span class="aside">A free start: create a key at <a href="https://openrouter.ai/workspaces/default/keys" target="_blank" rel="noopener">openrouter.ai</a> (it starts with <code>sk-or-</code>), paste it under OpenRouter, and pick a model; filter by Free at <a href="https://openrouter.ai/models" target="_blank" rel="noopener">openrouter.ai/models</a>.</span></li>
           <li>Change it any time in Hermes: Settings → Providers. Home here shows what's set up.</li>
         </ol>
-        <h3 style="margin-top:20px">Connect a chat app (optional)</h3>
+        </div>
+        <div class="sub">
+        <div class="sub-head"><h3>Connect a chat app (optional)</h3></div>
         <ol class="guide">
           <li>In Hermes, open <a class="to-hermes" href="/#/connections?tab=messaging">Connections → Messaging</a> and choose Telegram.</li>
           <li>Quickest: Create with QR. Scan it in Telegram and confirm; Hermes creates the bot and fills in your Telegram user ID.
@@ -1079,7 +1157,19 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
           <li>WhatsApp pairs from Hermes' terminal: open the top-right ⌄ menu → Terminal, run <code>hermes whatsapp</code>, and scan the code with WhatsApp → Settings → Linked devices.</li>
           <li>When someone new messages your bot, approve them in <a href="#people">People</a>.</li>
         </ol>
+        </div>
       </div>
+      <div class="section">
+        <div class="section-head"><h2>Common problems</h2></div>
+        <details class="qa" open><summary>My bot doesn't reply</summary><p>Someone new has to be approved first: check People. If Home says Hermes is paused or stopped, resume or start it there.</p></details>
+        <details class="qa"><summary>Someone messaged my bot, but People shows nothing</summary><p>Ask them to send a direct message, not a group message. Requests expire after an hour, and each chat app holds 3 at a time. Someone who asked in the last 10 minutes, including someone you just removed, gets no new code until those 10 minutes pass. If it still doesn't show up, check in Hermes that the chat app sends new people a pairing code (its default).</p></details>
+        <details class="qa"><summary>Hermes won't start</summary><p>Open Logs and choose Problems only. If a setting is the cause, Reset Hermes' settings on Backups starts it from its defaults and keeps your chats.</p></details>
+        <details class="qa"><summary>I forgot the password for this page</summary><p>It's the ADMIN_PASSWORD variable of your Railway service. Changing it redeploys and signs everyone out.</p></details>
+        <details class="qa"><summary>Hermes' Screen says packages are missing</summary><p>Agent Screen needs a desktop (about 1 GB of packages and 4–8 GB of memory) that this Railway image doesn't include. Everything else in Hermes works.</p></details>
+        <details class="qa"><summary>Where is my data?</summary><p>On your Railway volume, at /data. It survives redeploys and upgrades.</p></details>
+      </div>
+        </div>
+        <aside class="page-aside">
       <div class="section">
         <div class="section-head"><h2>Learn Hermes</h2></div>
         <a class="linkrow hermes" href="https://hermesagent.com/docs" target="_blank" rel="noopener"><span class="lt">Hermes documentation</span><span class="ld">How chats, agents, tools, routines and connections work.</span><svg><use href="#i-ext"/></svg></a>
@@ -1087,20 +1177,13 @@ details.qa p { margin: 0 0 14px; color: var(--ink2); max-width: 66ch; }
         <a class="linkrow hermes" href="https://nousresearch.com" target="_blank" rel="noopener"><span class="lt">Nous Research</span><span class="ld">The team that builds Hermes.</span><svg><use href="#i-ext"/></svg></a>
       </div>
       <div class="section">
-        <div class="section-head"><h2>Common problems</h2></div>
-        <details class="qa" open><summary>My bot doesn't reply</summary><p>Someone new has to be approved first: check People. If Home says Hermes is paused or stopped, resume or start it there.</p></details>
-        <details class="qa"><summary>Someone messaged my bot, but People shows nothing</summary><p>Ask them to send a direct message, not a group message. Requests expire after an hour, and each chat app holds 3 at a time. If it still doesn't show up, check in Hermes that the chat app sends new people a pairing code (its default).</p></details>
-        <details class="qa"><summary>Hermes won't start</summary><p>Open Logs and choose Problems only. If a setting is the cause, Reset Hermes' settings on Backups starts it from its defaults and keeps your chats.</p></details>
-        <details class="qa"><summary>I forgot the password for this page</summary><p>It's the ADMIN_PASSWORD variable of your Railway service. Changing it redeploys and signs everyone out.</p></details>
-        <details class="qa"><summary>Hermes' Screen says packages are missing</summary><p>Agent Screen needs a desktop (about 1 GB of packages and 4–8 GB of memory) that this Railway image doesn't include. Everything else in Hermes works.</p></details>
-        <details class="qa"><summary>Where is my data?</summary><p>On your Railway volume, at /data. It survives redeploys and upgrades.</p></details>
-      </div>
-      <div class="section">
         <div class="section-head"><h2>About this template</h2></div>
         <a class="linkrow tpl" href="https://github.com/praveen-ks-2001/hermes-agent-template/issues" target="_blank" rel="noopener"><span class="lt">Report an issue</span><span class="ld">Something broken or unclear? Open an issue on GitHub.</span><svg><use href="#i-gh"/></svg></a>
         <a class="linkrow tpl" href="https://github.com/praveen-ks-2001" target="_blank" rel="noopener"><span class="lt">Made with ♥ by Heimdall</span><span class="ld">More of Heimdall's work on GitHub.</span><svg><use href="#i-gh"/></svg></a>
         <a class="linkrow tpl" href="https://railway.com/deploy/self-host-openclaw?referralCode=QXdhdr&utm_medium=integration&utm_source=template&utm_campaign=generic" target="_blank" rel="noopener"><span class="lt">OpenClaw on Railway</span><span class="ld">Deploy your own OpenClaw agent with one click.</span><svg><use href="#i-ext"/></svg></a>
         <a class="linkrow tpl" href="https://railway.com/deploy/paperclip-ai-company?referralCode=QXdhdr&utm_medium=integration&utm_source=template&utm_campaign=generic" target="_blank" rel="noopener"><span class="lt">Paperclip on Railway</span><span class="ld">Deploy your own Paperclip AI company with one click.</span><svg><use href="#i-ext"/></svg></a>
+      </div>
+        </aside>
       </div>
     </section>
   </main>
@@ -1164,6 +1247,7 @@ function app() {
     pending: [],
     approved: [],
     snapshots: [],
+    automatic: [],
     preUpgrade: null,
     backupJobs: [],
     backupJobsRequestSeq: 0,
@@ -1178,6 +1262,7 @@ function app() {
     // What Hermes itself reports as set up (read-only: changed in Hermes).
     overview: { loaded: false, loading: false, available: false, reason: '', model: {}, providers: [], connections: [] },
     dialog: { open: false, title: '', body: '', ok: '', danger: true },
+    releases: [],
 
     // ── What Home says about Hermes ─────────────────────────────────────
     // One reading of status for the top bar, the band and its buttons, so they
@@ -1200,7 +1285,7 @@ function app() {
         return { tone: 'bad', label: 'Pages down', title: "Hermes' pages are not answering", text: 'Hermes is running and your bots and scheduled jobs may still work, but its app is not answering. Check Logs for the reason; Restart usually fixes it.', detail: '', actions: ['restart', 'logs'] };
       }
       if (g.state === 'running') {
-        return { tone: 'ok', label: 'Running', title: 'Hermes is running', text: "Your bots answer messages and Hermes' app is open.", detail: '', actions: ['restart', 'stop'] };
+        return { tone: 'ok', label: 'Running', title: 'Hermes is running', text: "Your bots answer messages and Hermes' app is open.", detail: '', actions: ['open', 'restart', 'stop'] };
       }
       if (g.state === 'starting') {
         return { tone: 'warn', label: 'Starting', title: 'Hermes is starting', text: "Its app and your bots come up on their own, usually within a minute.", detail: '', actions: ['stop'] };
@@ -1249,8 +1334,7 @@ function app() {
       return { tone: '', text: 'Not checked while Hermes is stopped or starting' };
     },
     get savedBackups() {
-      const times = this.snapshots.map(s => s.created_at);
-      if (this.preUpgrade?.available) times.push(this.preUpgrade.started_at);
+      const times = [...this.snapshots, ...this.automatic].map(b => b.created_at);
       return { count: times.length, latest: times.length ? Math.max(...times) : null };
     },
 
@@ -1269,7 +1353,11 @@ function app() {
     pausedDetail() {
       const p = this.paused || {}, bits = [];
       if (p.reason) bits.push('Reason: ' + p.reason + '.');
-      if (p.engaged_at) bits.push('Since ' + p.engaged_at + '.');
+      if (p.engaged_at) {
+        // Hermes records an ISO time ("2026-12-16T09:39:28.469857+00:00"); show it in local time.
+        const when = new Date(p.engaged_at);
+        bits.push('Since ' + (isNaN(when) ? p.engaged_at : when.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) + '.');
+      }
       return bits.join(' ');
     },
 
@@ -1293,9 +1381,21 @@ function app() {
       setInterval(() => {
         if (this.page === 'backups' || this.backupJobs.some(j => j.status === 'running')) this.loadBackupJobs();
       }, 3000);
+      // What's new's side list: one row per entry, so a new entry appears there by itself.
+      this.releases = [...document.querySelectorAll('.changelog-entry')].map((el, i) => {
+        el.id = el.id || 'release-' + i;
+        const text = ((el.querySelector('.changelog-date') || {}).textContent || '').trim();
+        const when = Date.parse(text);
+        return { id: el.id, major: el.classList.contains('major'),
+                 date: isNaN(when) ? text : new Date(when).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }),
+                 branch: (el.querySelector('.chip.tpl') || {}).textContent || '' };
+      });
       await Promise.all([this.loadStatus(), this.loadPairing(), this.loadSnapshots(), this.loadBackupJobs(), this.loadOverview()]);
       this.pageOpened();
     },
+
+    // Hash links pick the page here, so release rows scroll instead of linking.
+    jumpTo(id) { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
 
     pageOpened() {
       if (this.page === 'logs') this.loadLogs(true);
@@ -1518,7 +1618,7 @@ function app() {
     async loadSnapshots() {
       try {
         const r = await fetch('/setup/api/backup/snapshots');
-        if (r.ok) this.snapshots = (await r.json()).snapshots || [];
+        if (r.ok) { const d = await r.json(); this.snapshots = d.snapshots || []; this.automatic = d.automatic || []; }
       } catch {}
       try {
         const r = await fetch('/setup/api/backup/pre-upgrade');

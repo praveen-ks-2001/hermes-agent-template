@@ -1,10 +1,10 @@
-// Railway setup: adds a "Setup" item to Hermes' own menu, above Notifications,
+// Railway setup: adds a "Railway setup" item to Hermes' own menu, above Notifications,
 // linking back to /setup. The template's proxy adds this file to the Webapp's
 // page (server.py, _with_setup_link); Hermes has no extension point for it.
 //
 // Hermes draws its menu with React and redraws it often, so the item is added
 // again whenever it goes missing. The selectors are Hermes' own (v1.0.3) and are
-// re-checked on every Hermes bump. If an update renames them, a small "Setup"
+// re-checked on every Hermes bump. If an update renames them, a small "Railway setup"
 // link appears in the bottom-right corner on desktop instead, never on phones,
 // where it would cover the message box.
 (() => {
@@ -13,8 +13,7 @@
   const MARK = 'data-railway-setup';
   const FALLBACK_ID = 'railway-setup-fallback';
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  // A server rack on Hermes' 24-unit pixel grid, drawn like its own menu icons.
-  const RACK = 'M3 3h18v2H3zM3 9h18v2H3zM3 5h2v4H3zm16 0h2v4h-2zM6 6h2v2H6zM3 13h18v2H3zm0 6h18v2H3zm0-4h2v4H3zm16 0h2v4h-2zM6 16h2v2H6z';
+  // A left arrow (back to Railway setup) on Hermes' 24-unit pixel grid, drawn like its own menu icons.
   const ARROW = 'M10 5h2v2h-2zM8 7h2v2H8zM6 9h2v2H6zM4 11h16v2H4zm2 2h2v2H6zm2 2h2v2H8zm2 2h2v2h-2z';
 
   function icon(d, className) {
@@ -48,12 +47,12 @@
     iconSlot.className = modelIcon ? modelIcon.className : 'portal-nav-row-icon';
     iconSlot.setAttribute('aria-hidden', 'true');
     const sizing = modelSvg ? (modelSvg.getAttribute('class') || '').replace(/\bcodicon-[\w-]+/g, '').trim() : '';
-    iconSlot.appendChild(icon(RACK, sizing));
+    iconSlot.appendChild(icon(ARROW, sizing));
 
     const modelLabel = model.querySelector('.portal-nav-row-label');
     const label = document.createElement('span');
     label.className = modelLabel ? modelLabel.className : 'portal-nav-row-label';
-    label.textContent = 'Setup';
+    label.textContent = 'Railway setup';
 
     item.append(iconSlot, label);
     return item;
@@ -91,7 +90,7 @@
       borderRadius: '999px', background: 'rgba(18,22,29,.92)', color: '#e6e9ef',
       border: '1px solid #2d3648', font: '500 13px/1.4 system-ui, sans-serif', textDecoration: 'none',
     });
-    link.append(icon(ARROW), document.createTextNode('Setup'));
+    link.append(icon(ARROW), document.createTextNode('Railway setup'));
     document.body.appendChild(link);
   }
 

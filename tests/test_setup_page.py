@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import gzip
+import os
 import re
 import unittest
 from pathlib import Path
@@ -159,6 +160,95 @@ class SetupLinkTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                                                                                       ("accept-encoding", "gzip")]))
         self.assertEqual(await _body(response), SHELL)
         self.assertEqual(self.seen[0].headers["accept-encoding"], "gzip")
+
+
+class UnavailablePageTests(ServerFixture, unittest.TestCase):
+    """While Hermes' app can't answer, the page says what this server knows and shows recent Logs."""
+
+    def test_the_page_shows_hermes_state_and_the_latest_log_lines_escaped(self):
+        self.server.gw.logs.append("[gateway] exited (code 1) — supervising restart")
+        self.server.gw.logs.append("ERROR <script>alert(1)</script> & more", hermes=True)
+        page = self.server._hermes_unavailable(_request("GET", "/", headers=[("accept", "text/html")]))
+        body = page.body.decode()
+        self.assertEqual(page.status_code, 503)
+        self.assertIn("Hermes is not running", body)
+        self.assertIn("supervising restart", body)
+        self.assertIn("ERROR &lt;script&gt;alert(1)&lt;/script&gt; &amp; more", body)
+        self.assertNotIn("<script>alert", body)
+        self.assertIn('href="/setup#logs"', body)
+        self.assertIn(self.server.TEMPLATE_RELEASE, body)
+
+    def test_only_the_last_lines_are_shown(self):
+        for i in range(40):
+            self.server.gw.logs.append(f"line {i:02d}", hermes=True)
+        body = self.server._hermes_unavailable(_request("GET", "/", headers=[("accept", "text/html")])).body.decode()
+        self.assertIn("line 39", body)
+        self.assertNotIn(f"line {39 - self.server.UNAVAILABLE_LOG_LINES:02d}", body)
+
+    def test_api_clients_still_get_plain_json(self):
+        import json
+        api = self.server._hermes_unavailable(_request("GET", "/api/x", headers=[("accept", "application/json")]))
+        self.assertEqual(json.loads(api.body)["error"], "hermes_unavailable")
+
+
+class AutomaticBackupListingTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
+    """Each automatic backup also has a `pre-restore-*` name for older releases' Setup.
+    That name must not count as, be listed as, or be deleted as a restore's safety copy."""
+
+    STAMPS = {"06:00": 1797400800, "06:05": 1797401100, "06:10": 1797401400,
+              "07:19": 1797405560, "09:30": 1797413418, "09:40": 1797414000}
+
+    def setUp(self):
+        super().setUp()
+        self.server.guard = lambda _: None
+        self.backups = self.server.BACKUP_DIR
+        self.backups.mkdir(parents=True, exist_ok=True)
+        self.automatic = {}
+        for name, at in (("upgrade-backup-20261216T071920Z-to-v1.0.3-d2.zip", "07:19"),
+                         ("upgrade-backup-20261216T093018Z-to-v1.0.3.zip", "09:30")):
+            archive = self.write(name, at)
+            alias = self.backups / f"pre-restore-{self.STAMPS[at]}-{at.replace(':', '')}aa.zip"
+            os.link(archive, alias)
+            self.automatic[name] = alias.name
+        self.safety = [self.write(f"pre-restore-{self.STAMPS[at]}-{at.replace(':', '')}ff.zip", at).name
+                       for at in ("06:00", "06:05", "06:10", "09:40")]
+
+    def write(self, name: str, at: str) -> Path:
+        path = self.backups / name
+        path.write_bytes(b"PK\x05\x06" + bytes(18) + name.encode())
+        os.utime(path, (self.STAMPS[at], self.STAMPS[at]))
+        return path
+
+    async def listing(self) -> dict:
+        import json
+        return json.loads((await self.server.api_backup_snapshots(_request("GET", "/setup/api/backup/snapshots"))).body)
+
+    async def test_safety_copies_and_automatic_backups_are_listed_apart(self):
+        listed = await self.listing()
+        self.assertEqual([s["name"] for s in listed["snapshots"]], self.safety[::-1])   # newest first, no aliases
+        self.assertEqual([b["name"] for b in listed["automatic"]],
+                         ["upgrade-backup-20261216T093018Z-to-v1.0.3.zip", "upgrade-backup-20261216T071920Z-to-v1.0.3-d2.zip"])
+        self.assertEqual([b["to"] for b in listed["automatic"]], ["v1.0.3", "v1.0.3"])
+        self.assertEqual(listed["automatic"][0]["created_at"], 1797413418)
+
+    async def test_the_cleanup_keeps_three_real_safety_copies_and_never_an_automatic_backup(self):
+        # Before v1.0.3/2's fix the two aliases took two of the three places (and could be
+        # deleted): only one real safety copy would have stayed.
+        self.server._prune_pre_restore_snapshots()
+        left = sorted(p.name for p in self.backups.glob("pre-restore-*.zip"))
+        self.assertEqual(left, sorted([*self.automatic.values(), *self.safety[1:]]))
+        listed = await self.listing()
+        self.assertEqual(len(listed["snapshots"]), self.server.PRE_RESTORE_KEEP)
+        self.assertEqual(len(listed["automatic"]), 2)
+
+    async def test_each_automatic_backup_downloads_by_its_own_name_only(self):
+        def get(name):
+            return self.server.api_backup_automatic_download(_with_params(f"/setup/api/backup/automatic/{name}", {"name": name}))
+        ok = await get("upgrade-backup-20261216T071920Z-to-v1.0.3-d2.zip")
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(Path(ok.path).name, "upgrade-backup-20261216T071920Z-to-v1.0.3-d2.zip")
+        for name in (self.safety[0], "upgrade-backup-x.zip", "..", "upgrade-backup-20261216T071920Z-to-v9.9.9.zip"):
+            self.assertEqual((await get(name)).status_code, 404, name)
 
 
 class LogSourceTests(ServerFixture, unittest.IsolatedAsyncioTestCase):

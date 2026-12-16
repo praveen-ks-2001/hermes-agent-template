@@ -41,6 +41,7 @@ import signal
 import stat
 import sys
 import tempfile
+import calendar
 import time
 import zipfile
 from collections import deque
@@ -2691,7 +2692,9 @@ def _write_restore_state(state: dict | None) -> None:
 
 def _prune_pre_restore_snapshots(protected_name: str | None = None) -> None:
     pending = _restore_state()
-    snaps = sorted(BACKUP_DIR.glob("pre-restore-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    automatic_ids = _automatic_backup_ids()   # see there: never counted or deleted here
+    snaps = sorted((p for p in BACKUP_DIR.glob("pre-restore-*.zip") if _file_id(p) not in automatic_ids),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
     for stale in snaps[PRE_RESTORE_KEEP:]:
         if stale.name == protected_name or (pending and stale.name == pending["snapshot"]):
             continue
@@ -3148,21 +3151,70 @@ async def api_backup_download(request: Request) -> Response:
         )
 
 
+def _file_id(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _automatic_backups() -> list[tuple[Path, os.stat_result]]:
+    """The automatic backups taken when a release first starts on existing data
+    (template_helpers/pre_upgrade_backup.py keeps the newest ten), newest first."""
+    from template_helpers.pre_upgrade_backup import ARCHIVE_GLOBS, ARCHIVE_RE
+    found = []
+    for pattern in ARCHIVE_GLOBS:
+        for path in BACKUP_DIR.glob(pattern):
+            if ARCHIVE_RE.match(path.name):
+                try:
+                    found.append((path, path.stat()))
+                except OSError:
+                    continue
+    return sorted(found, key=lambda item: item[0].name.split("-to-")[0][-16:], reverse=True)
+
+
+def _automatic_backup_ids() -> set[tuple[int, int]]:
+    """Each automatic backup also has a `pre-restore-*` name, so an OLDER release's Setup
+    lists it among its safety snapshots after a rollback (v1.0.3/1). That name is the
+    automatic backup, not a restore's safety copy: never counted or deleted as one, and
+    listed with the automatic backups. Before v1.0.3/2's fix it took one of the three
+    safety-copy places, showed as "Safety copy before a restore", and a few restores
+    could delete it, leaving the older release nothing to list."""
+    return {(st.st_dev, st.st_ino) for _, st in _automatic_backups()}
+
+
+_ARCHIVE_PARTS = re.compile(r"-(\d{8}T\d{6}Z)-to-(.+)\.zip\Z")
+
+
 async def api_backup_snapshots(request: Request) -> Response:
     if err := guard(request): return err
+    automatic_ids = _automatic_backup_ids()
     out = []
-    pre_upgrade = _pre_upgrade_archive()
-    pre_upgrade_inode = None
-    if pre_upgrade is not None:
-        st = pre_upgrade.stat()
-        pre_upgrade_inode = (st.st_dev, st.st_ino)
     if BACKUP_DIR.exists():
         for p in sorted(BACKUP_DIR.glob("pre-restore-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True):
             st = p.stat()
-            if (st.st_dev, st.st_ino) == pre_upgrade_inode:
-                continue  # the automatic pre-upgrade backup's alias for older releases' Setup
+            if (st.st_dev, st.st_ino) in automatic_ids:
+                continue  # an automatic backup's name for older releases' Setup
             out.append({"name": p.name, "size": st.st_size, "created_at": st.st_mtime})
-    return JSONResponse({"snapshots": out})
+    automatic = []
+    for path, st in _automatic_backups():
+        parts = _ARCHIVE_PARTS.search(path.name)
+        taken = (calendar.timegm(time.strptime(parts.group(1), "%Y%m%dT%H%M%SZ")) if parts else st.st_mtime)
+        automatic.append({"name": path.name, "size": st.st_size, "created_at": taken,
+                          "to": _display_release(parts.group(2)) if parts else None})
+    return JSONResponse({"snapshots": out, "automatic": automatic})
+
+
+async def api_backup_automatic_download(request: Request) -> Response:
+    """Any kept automatic backup, by its own name (Backups → Saved automatically)."""
+    if err := guard(request): return err
+    from template_helpers.pre_upgrade_backup import ARCHIVE_RE
+    name = request.path_params.get("name", "")
+    path = BACKUP_DIR / name
+    if not ARCHIVE_RE.match(name) or not path.is_file():
+        return Response("Not Found", status_code=404, media_type="text/plain")
+    return FileResponse(path, filename=name, media_type="application/zip")
 
 
 def _pre_upgrade_archive() -> Path | None:
@@ -3681,9 +3733,13 @@ def _browser_same_origin(conn: HTTPConnection) -> bool:
     return bool(netloc) and netloc in addressed
 
 
-def _hermes_page(title: str, heading: str, body: str, *, refresh_s: int | None = None) -> str:
-    """Our own small page for moments Hermes' UI cannot answer."""
+def _hermes_page(title: str, heading: str, body: str, *, refresh_s: int | None = None, details: str = "") -> str:
+    """Our own small page for moments Hermes' UI cannot answer. `details` (what this
+    server knows right now, see _unavailable_details) widens the card and adds a
+    link to the full Logs."""
     meta = f'<meta http-equiv="refresh" content="{refresh_s}">' if refresh_s else ""
+    card = "card wide" if details else "card"
+    logs_link = '<a class="secondary" href="/setup#logs">See all logs</a>' if details else ""
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {meta}<title>{title}</title><link rel="icon" href="/setup/assets/hermes.png">
@@ -3694,8 +3750,17 @@ img{{width:44px;height:44px;border-radius:10px;margin:0 0 14px}}
 h1{{font-size:19px;line-height:1.3;margin:0 0 10px;font-weight:600}}
 p{{font-size:14.5px;color:#9aa3b2;line-height:1.6;margin:0 0 18px}}
 a{{display:inline-block;color:#fff;background:#6272ff;text-decoration:none;border-radius:8px;padding:8px 16px;font-size:14px;font-weight:500}}
-a:hover{{background:#5466f7}}</style></head>
-<body><div class="card"><img src="/setup/assets/hermes.png" alt=""><h1>{heading}</h1>{body}<a href="/setup">Open Railway setup</a></div></body></html>"""
+a:hover{{background:#5466f7}}
+.card.wide{{max-width:680px;width:100%}}
+.state{{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:0 0 18px;font-size:13.5px;text-align:left}}
+.state dt{{color:#7d8699}}.state dd{{margin:0;color:#e6e9ef;overflow-wrap:anywhere}}
+.log-head{{text-align:left;font-size:13px;color:#7d8699;margin:0 0 6px}}
+.log{{text-align:left;background:#0a0c10;border:1px solid #222a37;border-radius:8px;padding:10px 12px;margin:0 0 8px;max-height:260px;overflow:auto;
+font:12px/1.6 'IBM Plex Mono',ui-monospace,Menlo,monospace;color:#c9d1d9;white-space:pre-wrap;overflow-wrap:anywhere}}
+p.hint{{text-align:left;font-size:12.5px;color:#7d8699;margin:0 0 18px}}
+.btns{{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}}
+a.secondary{{background:#181d27;border:1px solid #2d3648;color:#e6e9ef}}a.secondary:hover{{background:#222a37}}</style></head>
+<body><div class="{card}"><img src="/setup/assets/hermes.png" alt=""><h1>{heading}</h1>{body}{details}<div class="btns"><a href="/setup">Open Railway setup</a>{logs_link}</div></div></body></html>"""
 
 
 HERMES_AUTH_FAILED_HTML = _hermes_page(
@@ -3709,7 +3774,8 @@ HERMES_AUTH_FAILED_HTML = _hermes_page(
 # never disagree.
 _UNAVAILABLE_COPY = {
     "starting": ("Hermes is starting…",
-                 "<p>This page reloads by itself in a few seconds.</p>",
+                 "<p>Hermes is starting or restarting, which usually takes under a minute. "
+                 "This page reloads by itself.</p>",
                  "Hermes is starting."),
     "unavailable": ("Hermes' pages are not answering",
                     "<p>Hermes is running, but its pages did not start. Check Logs in Railway setup "
@@ -3721,7 +3787,46 @@ _UNAVAILABLE_COPY = {
 }
 
 
-def _hermes_unavailable(request: Request) -> Response:
+# The page shown while Hermes' app can't answer also says what this server knows:
+# Hermes' state and the latest Logs lines. A stuck start is then visible, and can be
+# screenshotted into an issue, without opening Railway setup. Only signed-in browsers
+# get it: both callers are behind _proxy_to_webapp's guard().
+UNAVAILABLE_LOG_LINES = 12
+_WEBAPP_WORDS = {"starting": "starting", "serving": "answering", "unavailable": "not answering"}
+_STATE_WORDS = {"error": "could not start", "crashed": "stopped unexpectedly"}
+# Hermes' startup banner is drawn with box characters: decoration, left out of this short excerpt.
+_BANNER_LINE = re.compile(r"^\s*[┌┐└┘├┤│─═╔╗╚╝║]")
+
+
+def _fmt_secs(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def _unavailable_details(status: dict, app: str | None = None) -> str:
+    """`app` is what happened to this request (the health watcher's last word can be
+    up to 5 s old, and read "answering" just after a restart)."""
+    state = status.get("state") or "unknown"
+    uptime = status.get("uptime")
+    hermes = _STATE_WORDS.get(state, state)
+    rows = [("Hermes", f"{hermes}, started {_fmt_secs(uptime)} ago" if uptime is not None else hermes)]
+    if app or status.get("webapp"):
+        rows.append(("Its app", app or _WEBAPP_WORDS.get(status["webapp"], status["webapp"])))
+    if preparation.get("state") != "ready":
+        rows.append(("Preparation", preparation.get("message") or str(preparation.get("state"))))
+    rows.append(("Versions", f"Hermes {HERMES_VERSION or 'unknown'}, template {TEMPLATE_RELEASE}"))
+    lines = [line for line in gw.logs if line.strip() and not _BANNER_LINE.match(line)][-UNAVAILABLE_LOG_LINES:]
+    log = "\n".join(_html_escape(line) for line in lines) if lines else "No log lines yet."
+    facts = "".join(f"<div><dt>{_html_escape(k)}</dt><dd>{_html_escape(v)}</dd></div>" for k, v in rows)
+    return (f'<dl class="state">{facts}</dl><div class="log-head">Latest from Logs</div>'
+            f'<pre class="log">{log}</pre>'
+            '<p class="hint">Sharing a screenshot in an issue? Check these lines for anything private first.</p>')
+
+
+def _hermes_unavailable(request: Request, app: str | None = None) -> Response:
     """What the browser gets while the Webapp is not answering: our page or a
     JSON error, never a raw proxy failure. A starting or restarting Hermes
     gets a page that reloads itself; a stopped or failed one points at /setup."""
@@ -3738,12 +3843,13 @@ def _hermes_unavailable(request: Request) -> Response:
     heading, body, detail = _UNAVAILABLE_COPY[kind]
     if "text/html" not in request.headers.get("accept", "").lower():
         return JSONResponse({"error": "hermes_unavailable", "state": state, "detail": detail}, status_code=503)
-    return HTMLResponse(_hermes_page(heading, heading, body, refresh_s=4 if kind == "starting" else None),
+    return HTMLResponse(_hermes_page(heading, heading, body, refresh_s=4 if kind == "starting" else None,
+                                     details=_unavailable_details(status, app)),
                         status_code=503)
 
 
 # Files /setup serves itself from templates/assets: the Hermes logo, the Heimdall
-# credit icon and the script that adds a Setup item to Hermes' menu. Public like
+# credit icon and the script that adds a Railway setup item to Hermes' menu. Public like
 # any static file (the sign-in page shows the logo before anyone signs in), and a
 # fixed list, so nothing else under templates/ is reachable.
 SETUP_ASSETS_DIR = Path(__file__).parent / "templates" / "assets"
@@ -3760,13 +3866,24 @@ async def route_setup_asset(request: Request) -> Response:
 
 
 # Hermes' Webapp has no way to add a link of our own, so the proxy adds one
-# same-origin script to the Webapp's page, and the script puts a "Setup" item
-# in Hermes' menu (templates/assets/hermes-link.js). Its CSP allows script-src
+# same-origin script to the Webapp's page, and the script puts a "Railway setup"
+# item in Hermes' menu (templates/assets/hermes-link.js). Its CSP allows script-src
 # 'self' and blocks inline code, hence a file. Only the app shell (the page
 # holding Hermes' #root) is touched: handoff pages carry a nonce-only policy.
 WEBAPP_SHELL_MARKER = b'<div id="root"'
 WEBAPP_SHELL_MAX_BYTES = 512 * 1024
-SETUP_LINK_SCRIPT = (f'<script src="/setup/assets/hermes-link.js?v={TEMPLATE_RELEASE.replace("/", "-")}" '
+
+
+def _asset_version(name: str) -> str:
+    """A short hash of the file, for its URL: browsers cache assets for an hour, and a
+    changed script must reach them at once, even within the same release."""
+    try:
+        return _hashlib.sha256((SETUP_ASSETS_DIR / name).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return TEMPLATE_RELEASE.replace("/", "-")
+
+
+SETUP_LINK_SCRIPT = (f'<script src="/setup/assets/hermes-link.js?v={_asset_version("hermes-link.js")}" '
                      'defer></script>').encode()
 
 
@@ -3826,7 +3943,7 @@ async def _proxy_to_webapp(request: Request) -> Response:
     except httpx.RequestError as e:
         if not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
             print(f"[proxy] upstream error for {request.method} {request.url.path}: {e!r}", flush=True)
-        return _hermes_unavailable(request)
+        return _hermes_unavailable(request, app="not answering yet")
 
     if _needs_hermes_login(upstream.status_code, upstream.headers.get("location", "")):
         await upstream.aclose()
@@ -3857,7 +3974,7 @@ async def _proxy_to_webapp(request: Request) -> Response:
         if upstream.status_code == 503 and "text/html" in request.headers.get("accept", "").lower():
             # Hermes answers its first seconds after a (re)start with a JSON
             # "gateway_not_ready"; a browser gets our page that reloads itself.
-            return _hermes_unavailable(request)
+            return _hermes_unavailable(request, app="warming up: Hermes said it isn't ready yet")
         print(f"[proxy] {request.method} {request.url.path} -> {upstream.status_code} "
               f"body={content[:200].decode('utf-8', errors='replace')!r}", flush=True)
         response = Response(content=content, status_code=upstream.status_code)
@@ -4301,6 +4418,7 @@ routes = [
     Route("/setup/api/backup/pre-upgrade",      api_backup_pre_upgrade),
     Route("/setup/api/backup/pre-upgrade/download", api_backup_pre_upgrade_download),
     Route("/setup/api/backup/snapshots/{name}", api_backup_snapshot_download),
+    Route("/setup/api/backup/automatic/{name}", api_backup_automatic_download),
 
     # /setup/* typos return a real 404 — not a silent proxy fallthrough.
     Route("/setup/assets/{name}",               route_setup_asset,   methods=["GET"]),

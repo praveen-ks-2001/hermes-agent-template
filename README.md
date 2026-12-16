@@ -13,7 +13,7 @@ For Dockhold, see the [community template](https://github.com/dockhold/hermes-ag
 ## Features
 
 - **Hermes in your browser** — Hermes' own app (the Webapp: chat, AI providers, connections, skills, routines, agents and every setting) at `/`, behind the template's login
-- **Railway setup** at `/setup` — Home shows whether Hermes is running (Start / Stop / Restart, and an automatic restart if it crashes), what Hermes is set up with, disk space and chat-history checks; plus Logs, What's new and Help. It works on phones, and Hermes' own menu has a **Setup** item that leads back to it
+- **Railway setup** at `/setup` — Home shows whether Hermes is running (Start / Stop / Restart, and an automatic restart if it crashes), what Hermes is set up with, disk space and chat-history checks; plus Logs, What's new and Help. It works on phones, and Hermes' own menu has a **Railway setup** item that leads back to it
 - **People** — approve or deny people who message your bots, with how access works explained on the page; remove approvals, and see when a separate access rule still lets someone in
 - **Backups** — create a background backup, see its progress after reload, download the prepared zip of Hermes-home data (config, credentials, chat history, skills, and supported provider files), or remove an individual backup after confirmation. The download is available for 6 hours while the container stays up; download it before redeploying. It is not encrypted; a safety snapshot is taken automatically before every restore. External memory services and Hindsight's embedded PostgreSQL data are outside this zip.
 - **Automatic backups before upgrades** — taken before a new release first starts, from the data exactly as the previous release left it
@@ -27,7 +27,7 @@ For Dockhold, see the [community template](https://github.com/dockhold/hermes-ag
 1. Click the **Deploy on Railway** button above
 2. Choose the username and password you'll sign in with (`ADMIN_USERNAME` and `ADMIN_PASSWORD`). Without a password, a random one is printed to the deploy logs
 3. Deploy. The template keeps everything on a **volume** at `/data`, so it survives redeploys (deploying this repo yourself? attach a volume at `/data`)
-4. Open your app's URL and sign in. Hermes opens; **Railway setup** is at `/setup`, and the **Setup** item in Hermes' menu leads there
+4. Open your app's URL and sign in. Hermes opens; **Railway setup** is at `/setup`, and the **Railway setup** item in Hermes' menu leads there
 
 ### 2. Choose an AI provider
 
@@ -77,7 +77,7 @@ Railway Container
     ├── /setup/login, /logout — cookie login (7-day, httponly)
     ├── /health               — health check (no auth)
     ├── /setup                — Railway setup, the template's own page
-    ├── /setup/assets/*       — its logos, and the script that adds Setup to Hermes' menu
+    ├── /setup/assets/*       — its logos, and the script that adds Railway setup to Hermes' menu
     ├── /setup/api/*          — status, logs, lifecycle, pairing, backup, overview
     ├── /  and  /*            — reverse-proxied to Hermes' Webapp
     │
@@ -85,7 +85,7 @@ Railway Container
                                 on 127.0.0.1:9120, auto-restarted
 ```
 
-Hermes' Webapp is **never exposed directly** — it binds loopback and is reachable only through the proxy, so one login covers both. The template switches it on and pins it there through Hermes' managed settings (`/etc/hermes/config.yaml` inside the container, rewritten at every start, never on the volume). The gateway is supervised: if it crashes or is OOM-killed, `server.py` restarts it with backoff, giving up only if it fails repeatedly (Railway would not restart it on its own, because `server.py` is still alive and healthy). Stop in Railway setup turns all of Hermes off, including its pages; Railway setup stays up to start it again. The proxy adds one small script to Hermes' page that puts a **Setup** item in Hermes' menu; nothing else in Hermes is changed.
+Hermes' Webapp is **never exposed directly** — it binds loopback and is reachable only through the proxy, so one login covers both. The template switches it on and pins it there through Hermes' managed settings (`/etc/hermes/config.yaml` inside the container, rewritten at every start, never on the volume). The gateway is supervised: if it crashes or is OOM-killed, `server.py` restarts it with backoff, giving up only if it fails repeatedly (Railway would not restart it on its own, because `server.py` is still alive and healthy). Stop in Railway setup turns all of Hermes off, including its pages; Railway setup stays up to start it again. The proxy adds one small script to Hermes' page that puts a **Railway setup** item in Hermes' menu; nothing else in Hermes is changed.
 
 Hermes uses its managed Python runtime with SQLite 3.53.1, which includes the WAL-reset fix. The image also builds shared SQLite 3.53.4 for Debian's dynamically linked consumers. Build checks exercise session databases, WAL and FTS with the actual application interpreter.
 
