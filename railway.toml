@@ -1,6 +1,7 @@
 [build]
 builder = "dockerfile"
-dockerfilePath = "Dockerfile"
+# No dockerfilePath: it would override a service's RAILWAY_DOCKERFILE_PATH, and
+# Dockerfile is already the default.
 
 [deploy]
 startCommand = "/usr/bin/tini -g -- /app/start.sh"
