@@ -1,0 +1,34 @@
+# Builds Dockerfile once per release and publishes the image Dockerfile.image names.
+# Push a tag such as image-v1.0.3-2 BEFORE merging the release: Railway offers the
+# update as soon as main changes, and the image has to exist by then.
+name: Publish image
+
+on:
+  push:
+    tags: ["image-*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Sign in to GitHub's image registry
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish
+        run: |
+          image=$(sed -n 's/^FROM //p' Dockerfile.image)
+          if docker manifest inspect "$image" > /dev/null 2>&1; then
+            echo "::error::$image is already published. Raise the version in Dockerfile.image."
+            exit 1
+          fi
+          docker build -t "$image" .
+          docker push "$image"

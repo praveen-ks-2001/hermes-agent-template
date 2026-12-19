@@ -55,6 +55,12 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(newest_entry, constant)
         self.assertEqual(newest_changelog, constant)
 
+    def test_dockerfile_image_names_the_same_release(self):
+        # Forgetting this line would leave Railway deploys of the image on the previous release, with no error.
+        constant = re.search(r'^TEMPLATE_RELEASE = "release/([^"]+)"', (ROOT / "server.py").read_text(), re.M).group(1)
+        image = re.search(r"^FROM \S+:(\S+)$", (ROOT / "Dockerfile.image").read_text(), re.M).group(1)
+        self.assertEqual(image, constant.replace("/", "-"))
+
     def test_every_entry_carries_its_dot_branch_and_hermes_version(self):
         entries = re.findall(r'<div class="changelog-entry (major|minor)">(.*?)\n        </div>', INDEX, re.S)
         self.assertGreaterEqual(len(entries), 16)

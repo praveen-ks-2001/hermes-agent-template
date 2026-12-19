@@ -1,0 +1,1 @@
+FROM ghcr.io/praveen-ks-2001/hermes-agent-template:v1.0.3-2
