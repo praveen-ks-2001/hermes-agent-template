@@ -1,182 +1,122 @@
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+# Hermes v2026.9.21 introduced a SQLite build without the upstream WAL-reset
+# corruption bug. Debian's older shared SQLite remains affected. Build the
+# same pinned SQLite release and feature
+# set as Hermes' official image. Both stages use the same pinned Debian base
+# (v0.23.4 moved its official image to this trixie digest) so the replacement
+# shared library matches the runtime libc. PM's Python embeds its own fixed
+# SQLite3.53.1; the helper verifies that interpreter too.
+FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS sqlite_build
+ARG SQLITE_AUTOCONF_VERSION=3530400
+ARG SQLITE_SHA256=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
+RUN apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+        build-essential ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    (curl -fsSL --retry 1 --retry-all-errors --connect-timeout 15 --max-time 60 \
+        -o /tmp/sqlite.tar.gz \
+        "https://sqlite.org/2026/sqlite-autoconf-${SQLITE_AUTOCONF_VERSION}.tar.gz" || \
+     curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 \
+        -o /tmp/sqlite.tar.gz \
+        "https://sources.buildroot.net/sqlite/sqlite-autoconf-${SQLITE_AUTOCONF_VERSION}.tar.gz") && \
+    printf '%s  %s\n' "${SQLITE_SHA256}" /tmp/sqlite.tar.gz > /tmp/sqlite.sha256 && \
+    sha256sum -c /tmp/sqlite.sha256 && \
+    tar -xzf /tmp/sqlite.tar.gz -C /tmp && \
+    cd "/tmp/sqlite-autoconf-${SQLITE_AUTOCONF_VERSION}" && \
+    CFLAGS="-O2 \
+        -DSQLITE_ENABLE_FTS3 \
+        -DSQLITE_ENABLE_FTS3_PARENTHESIS \
+        -DSQLITE_ENABLE_FTS4 \
+        -DSQLITE_ENABLE_FTS5 \
+        -DSQLITE_ENABLE_RTREE \
+        -DSQLITE_ENABLE_GEOPOLY \
+        -DSQLITE_ENABLE_COLUMN_METADATA \
+        -DSQLITE_ENABLE_UNLOCK_NOTIFY \
+        -DSQLITE_ENABLE_DBSTAT_VTAB \
+        -DSQLITE_ENABLE_DBPAGE_VTAB \
+        -DSQLITE_ENABLE_MATH_FUNCTIONS \
+        -DSQLITE_ENABLE_PREUPDATE_HOOK \
+        -DSQLITE_ENABLE_SESSION \
+        -DSQLITE_SECURE_DELETE \
+        -DSQLITE_THREADSAFE=1 \
+        -DSQLITE_MAX_VARIABLE_NUMBER=250000" \
+        ./configure --prefix=/opt/sqlite-fixed --disable-static && \
+    make -j"$(nproc)" && \
+    make install
 
-# Which hermes-agent revision to install. Accepts any git ref the upstream
-# repo publishes — a release tag (recommended for reproducibility) or a
-# branch name (`main`) for bleeding edge.
-#
-# To bump: check https://github.com/NousResearch/hermes-agent/releases for the
-# newest tag (format `vYYYY.M.D`, optionally with a `.PATCH` suffix, e.g.
-# `v2026.5.29.2`) and update the default below. Use `main` only if you accept
-# that every rebuild can pull arbitrary new upstream commits.
-ARG HERMES_REF=v2026.9.11
+FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308
 
-# Persist the build arg into the runtime env so the admin UI can display which
-# Hermes release this image actually pins. Reading it (rather than hardcoding a
-# version in the template) keeps the badge honest when someone overrides
-# HERMES_REF as a Railway service variable to pin an older release — a Railway
-# runtime variable simply shadows this ENV, so the UI still shows the truth.
-ENV HERMES_REF=${HERMES_REF}
+ARG HERMES_REF=v1.0.3
+ENV HERMES_REF=${HERMES_REF} \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HERMES_RUNTIME_DIR=/opt/hermes/tools \
+    LD_LIBRARY_PATH=/usr/local/lib \
+    CC=gcc CXX=g++ \
+    HERMES_GATEWAY_LOCK_DIR=/tmp/hermes-gateway-locks
 
-# tini = tiny init that we run as PID 1. Without it, hermes's grandchild
-# processes (MCP stdio servers, git, bun, browser daemons spawned by tools)
-# reparent to PID 1 when their parents exit and pile up as zombies. After
-# weeks of uptime that exhausts the kernel's PID table → "fork: cannot
-# allocate memory" and the container dies. tini reaps zombies in the
-# background and forwards SIGTERM/SIGINT to our entrypoint so Railway's
-# stop signal still triggers our graceful shutdown. Standard container init
-# (same as Docker's `--init` flag and Kubernetes' pause container).
-#
-# Node.js is required only at build time to compile the Hermes React dashboard.
-# We strip the source + apt lists afterwards to keep the image lean.
-#
-# Keep setup_22.x. v2026.8.3's new .npmrc sets engine-strict=true, so hermes'
-# `node >=22.22.0` + `npm <11.10.0 || >=11.17.0` is now a hard EBADENGINE build
-# failure, not a warning — setup_24.x bundles an npm that satisfies neither.
-RUN apt-get update && \
-        apt-get install -y --no-install-recommends curl ca-certificates git tini libopus0 && \
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
-    apt-get install -y --no-install-recommends nodejs && \
+# The distro Python bootstraps PM; the application uses PM's checksum-verified
+# Python/uv/Node/npm/pnpm pins from this release's lock. Keep tini as our
+# supervisor. v0.23.4's official image adds tmux: the bundled hermes-agent
+# skill's interactive-spawning recipe needs it ("tmux: command not found").
+# The gateway lock dir is image-wide (not only in build_hermes_env) so a
+# `railway ssh` shell's `hermes gateway status` looks where the gateway writes.
+RUN apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+        ca-certificates curl git tini python3 python-is-python3 python3-dev \
+        gcc g++ make cmake libffi-dev libolm-dev libatomic1 openssh-client \
+        procps xz-utils tmux && \
     rm -rf /var/lib/apt/lists/*
 
-# himalaya CLI — the binary behind hermes' bundled skills/email/himalaya skill.
-# The skill declares `prerequisites.commands: [himalaya]`, so it only surfaces
-# to the agent once this binary is on PATH; nothing else needs enabling.
-#
-# PINNED to v1.2.0 on purpose. Upstream's install.sh always pulls the LATEST
-# release, which is now v2.x — and v2.0.0 rewrote the config schema
-# (backend.type / message.send.backend.* became imap.server /
-# smtp.sasl.plain.password.command) and renamed subcommands. The SKILL.md that
-# ships inside this hermes release documents the v1.x syntax, so a v2 binary
-# would leave the agent confidently writing configs and commands the binary
-# rejects. Re-read skills/email/himalaya/ on every HERMES_REF bump before
-# moving this pin.
-#
-# `himalaya --version` in the same layer turns a bad URL or a corrupt tarball
-# into a build failure here instead of a runtime one.
-RUN curl -sSL "https://github.com/pimalaya/himalaya/releases/download/v1.2.0/himalaya.$(uname -m)-linux.tgz" \
-      | tar -xz -C /usr/local/bin himalaya && \
-    himalaya --version
+COPY --from=sqlite_build /opt/sqlite-fixed/lib/libsqlite3.so.3.53.4 /usr/local/lib/
+RUN ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so.0 && \
+    ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so && \
+    printf '/usr/local/lib\n' > /etc/ld.so.conf.d/000-sqlite-fixed.conf && \
+    ldconfig
 
-# Install hermes-agent (provides the `hermes` CLI) and pre-build its React
-# dashboard so `hermes dashboard` has nothing to build at runtime.
-#
-# [all] in v2026.6.5 no longer pulls in [dev]; messaging platforms, TTS, and
-# other heavy backends are lazy-installed by hermes at first use. We pre-install
-# the ones this template actually uses so first-message latency is instant.
-# `vision` guards image downscaling (without Pillow an oversized image >5 MB /
-# >8000px bakes into immutable history and bricks the session on Anthropic's
-# non-retryable 400). The extra itself has been EMPTY since v2026.6.19 — Pillow
-# moved into core deps — so it resolves to a no-op; kept for back-compat.
-# When bumping HERMES_REF, re-check hermes-agent's pyproject.toml [all] and
-# the extras below against the new release's pyproject.toml.
-#
-# The `-e` is LOAD-BEARING since v2026.8.3: upstream's new setup.py raises on
-# bdist_wheel/sdist unless HERMES_NIX_BUILD=1. PEP 660 editable installs route
-# through build_editable and are exempt — drop `-e` and the image won't build.
-#
-# v2026.8.3 also added [tool.uv] to pyproject.toml, which uv reads from this
-# cwd (upstream builds from a frozen lock; we re-resolve every time):
-# override-dependencies fixes discord.py's vulnerable pynacl pin, and
-# exclude-newer="14 days" can fail a build on a fresh dep — override with
-# `uv pip install --exclude-newer <date>`.
-#
-# v2026.8.13 made that escape hatch sharper, and v2026.9.11 moved the floor
-# again: nemo-relay is now >=0.8.3,<0.9 (0.8.3 published 2026-09-02), which
-# only resolves because upstream lists it in exclude-newer-package. A manual
-# `--exclude-newer <date>` re-imposes a GLOBAL cutoff, so any date before
-# 2026-09-02 leaves nemo-relay>=0.8.3 unsatisfiable and hard-fails the build.
-# Same trap for cryptography==50.0.0 and h2 4.4.1. Re-read this floor on every
-# bump — it tracks whatever nemo-relay pin the pinned tag carries.
-RUN git clone --depth 1 --branch ${HERMES_REF} https://github.com/NousResearch/hermes-agent.git /opt/hermes-agent && \
-    cd /opt/hermes-agent && \
-    uv pip install --system --no-cache -e ".[all,messaging,tts-premium,honcho,bedrock,anthropic,edge-tts,hindsight,vision]" && \
-    cd /opt/hermes-agent/web && \
-    npm install --silent && \
-    npm run build && \
-    cd /opt/hermes-agent/ui-tui && \
-    npm install --silent --no-fund --no-audit --progress=false && \
-    npm run build && \
-    rm -rf /opt/hermes-agent/web /opt/hermes-agent/.git /root/.npm
-
-# Why pre-build ui-tui (and why we don't delete it after):
-# - The dashboard's embedded Chat tab spawns `node ui-tui/dist/entry.js`
-#   on every WebSocket connect to /api/pty.
-# - Without HERMES_TUI_DIR, hermes's _make_tui_argv falls through to the
-#   npm install + build path (since git-editable installs don't have the
-#   bundled tui_dist/ that PyPI wheels include), adding 30-60s to the
-#   first chat-open and blocking the asyncio event loop.
-# - Pre-building at image time surfaces build failures here rather than
-#   at user request time, and makes first-chat-open instant.
-# - We keep ui-tui/ entirely (node_modules + dist + src) so HERMES_TUI_DIR
-#   can point at it (see below).
-
-# Stamp the CODE-SCOPED install method next to the running package. hermes'
-# detect_install_method() reads <install-tree>/.install_method FIRST (priority 1,
-# authoritative) — before the home-scoped $HERMES_HOME/.install_method that
-# start.sh writes (priority 2, honored only when is_container() is true). The
-# install tree for our editable install is /opt/hermes-agent (parent of
-# hermes_cli/, i.e. Path(config.py).parent.parent). Baking the stamp here makes
-# the dashboard "Update Hermes" button refuse regardless of runtime container
-# detection — exactly what upstream's own published image does (it bakes a
-# docker stamp into /opt/hermes). Belt-and-suspenders with start.sh's home stamp:
-# if a future hermes release changes or drops is_container()'s Railway marker
-# (/run/.containerenv), the home stamp would stop being honored but this one
-# still refuses. Re-verify the install-tree path if hermes stops installing
-# editable from /opt/hermes-agent.
-RUN printf 'docker\n' > /opt/hermes-agent/.install_method
-
-# firecrawl-anydoc (the PDF / legacy-Office reader behind read_file) is a CORE
-# dependency as of v2026.8.31 — pyproject.toml pins ==0.2.4 and exempts it from
-# [tool.uv] exclude-newer, so the main install above already has it.
-#
-# Do NOT re-pin it in a later layer. We used to (==0.1.6, when it was lazy-only):
-# that layer runs AFTER the editable install and uv DOWNGRADES the core version,
-# and v2026.8.31 also bumped the lazy self-heal pin (tools/lazy_deps.py
-# "tool.doc_extract") to ==0.2.4. _is_satisfied() compares versions, not
-# presence, so the first PDF read tries to heal into HERMES_LAZY_INSTALL_TARGET
-# with a --constraint file built from every installed dist — which pins
-# firecrawl-anydoc==0.1.6 — and uv hard-fails "No solution found". Result:
-# EVERY PDF/.docx/.xlsx/.pptx/.odt/.rtf/.epub read fails, on every deploy,
-# retried every 300s (ANYDOC_RETRY_SECONDS) and never succeeding.
-#
-# Same trap for any other package we might pin separately: on a version bump,
-# grep the new pyproject's core dependencies for anything this Dockerfile pins.
-
+# A parent payload manifest is required by PM's fresh/fallback child launchers.
+# /opt/hermes-agent remains available as a compatibility link after assembly.
+RUN git clone --depth 1 --branch "${HERMES_REF}" \
+        https://github.com/NousResearch/hermes-agent.git /opt/hermes/repo && \
+    if [ "${HERMES_REF}" = v1.0.3 ]; then \
+        test "$(git -C /opt/hermes/repo rev-parse HEAD)" = \
+            0d1146454c1f98757ec420f14ab480c29dc8367e; \
+    fi
+WORKDIR /opt/hermes/repo
+# managed_settings.py too: verify proves the release honours the settings it pins.
+COPY template_helpers/build_hermes_image.py template_helpers/managed_settings.py /app/template_helpers/
 COPY requirements.txt /app/requirements.txt
-RUN uv pip install --system --no-cache -r /app/requirements.txt
+RUN python3 /app/template_helpers/build_hermes_image.py tools
 
-RUN mkdir -p /data/.hermes
+# Freeze the declared release graph and its exact baked-extra baseline. No raw
+# pip/uv mutations follow it. The retired honcho extra belongs to its plugin.
+RUN python3 /app/template_helpers/build_hermes_image.py dependencies
+ENV HERMES_PYTHON=/opt/hermes/venv/bin/python
+RUN python3 /app/template_helpers/build_hermes_image.py frontends && \
+    python3 /app/template_helpers/build_hermes_image.py assemble && \
+    python3 /app/template_helpers/build_hermes_image.py verify && \
+    rm -rf /root/.cache /root/.hermes /root/.npm /root/.local/share/pnpm /root/.local/state/pnpm && \
+    find /opt/hermes/uv-cache ! -type l -perm -0002 -exec chmod o-w {} +
 
+# The admin server uses only the image-owned wrapper/base environment. PM may
+# select new application generations without changing its dependency imports.
+# HERMES_WEBAPP_DIST: the Webapp bundle frontends() baked. Hermes serves it as
+# a packaged renderer and refuses to rebuild it in the container
+# (hermes_cli/webapp.py), where a rebuild would vanish at the next redeploy.
+ENV PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:${PATH}" \
+    HOME=/data \
+    HERMES_HOME=/data/.hermes \
+    HERMES_TUI_DIR=/opt/hermes/ui-tui \
+    HERMES_WEBAPP_DIST=/opt/hermes/repo/apps/desktop/dist-webapp
+# Login shells (`railway ssh`, the Webapp terminal's `bash -l`) reset PATH
+# from /etc/profile and would lose the image's `hermes` launcher.
+RUN mkdir -p /data/.hermes && \
+    printf '%s\n' 'case ":$PATH:" in *:/opt/hermes/bin:*) ;; *) PATH="/opt/hermes/bin:/opt/hermes/wrapper-venv/bin:$PATH" ;; esac' \
+        'export PATH' > /etc/profile.d/hermes.sh
 COPY server.py /app/server.py
+COPY template_helpers/ /app/template_helpers/
 COPY templates/ /app/templates/
 COPY start.sh /app/start.sh
 RUN chmod +x /app/start.sh
 
-ENV HOME=/data
-ENV HERMES_HOME=/data/.hermes
-
-# Where himalaya looks for its account config. v1.x reads this env var (it is
-# the `-c/--config` flag's [env:] binding); without it himalaya falls back to
-# $HOME/.config/himalaya/config.toml.
-#
-# The config is baked into the image, NOT written to /data. Railway gives a
-# deployed service no exec shell, so a config that has to be hand-created in
-# the container is a config that never exists. Nothing secret is in it — it
-# shells out to `printenv EMAIL_APP_PASSWORD` (a Railway service variable) for
-# the Gmail app password. Editing it means editing himalaya/config.toml here
-# and redeploying, which is the same round trip as any other config in this repo.
-COPY himalaya/config.toml /etc/himalaya/config.toml
-ENV HIMALAYA_CONFIG=/etc/himalaya/config.toml
-
-# Points hermes at our pre-built TUI bundle. hermes's _make_tui_argv checks
-# HERMES_TUI_DIR first: if dist/entry.js exists there, it skips the npm
-# install/build entirely. This is the official packager path (Nix uses it too)
-# and avoids the 30-60s npm bootstrap that git-editable installs would otherwise
-# trigger on first /chat connection.
-ENV HERMES_TUI_DIR=/opt/hermes-agent/ui-tui
-
-# tini wraps start.sh so it runs as PID 1's child instead of as PID 1 itself.
-# `-g` propagates signals to the whole process group so `docker stop` /
-# Railway's SIGTERM cleanly terminates the entire tree, not just start.sh.
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
 CMD ["/app/start.sh"]

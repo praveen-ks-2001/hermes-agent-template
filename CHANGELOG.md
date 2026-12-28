@@ -11,6 +11,219 @@ release.
 
 ---
 
+## release/v1.0.3/2 — December 16, 2026
+**Hermes v1.0.3 · minor**
+
+### Changes to support upstream updates
+- Hermes is retiring its dashboard. Its new app, the Webapp (Hermes Desktop in your browser), now opens at your app's address instead, behind the same sign-in. Chats, settings and other data carry over unchanged.
+- The Webapp runs inside the same Hermes program as your bots, so Stop in Railway setup now turns all of Hermes off, including its pages; Railway setup stays up to start it again. Apply dependencies is gone: Restart does the same.
+- Kanban is part of the Webapp but starts switched off: turn it on in Hermes Market → Plugins (once per browser). Existing boards and cards are kept. The dashboard's Achievements page has no Webapp equivalent.
+- WhatsApp now pairs from Hermes' terminal (top-right ⌄ menu → Terminal, run `hermes whatsapp`). Its helper is pre-installed, so pairing, and the first connection after a redeploy, no longer wait minutes for a download.
+
+### Improvements
+- The Setup page is redesigned and renamed Railway setup, with clearer pages that also work on phones, and Hermes' own menu has a Railway setup item that leads back to it.
+- Backups you make are now kept on the volume, so they survive redeploys. Every kind of backup keeps its newest three and removes older ones to save space.
+- While Hermes is starting, stopped or not answering, its address shows what is happening and the latest log lines, ready to screenshot into an issue.
+- The first start of this release takes an automatic backup of your data before anything changes, like a Hermes upgrade does; download it from Backups if you may want to go back. Redeploying the same release never takes a second one.
+- AI providers, models, chat apps and tools are now set up in Hermes itself, which supports far more of them than Setup's forms did. Railway setup's Home shows what Hermes reports as set up, with links into Hermes. Everything already configured carries over unchanged.
+- Hermes now starts as soon as the service is up, even before an AI provider is chosen, and asks for one itself.
+- Reset settings sets Hermes' settings, keys and sign-ins aside on the volume instead of deleting them, then starts Hermes from its defaults; chats, memory and skills are kept.
+- Home shows how full the volume is.
+- Large downloads from Hermes (exports, files) stream through instead of being held in memory first.
+- Home warns when Hermes is running but its pages are not answering, a state Hermes itself only logs; a restart Hermes asks for (its own Restart button, `/restart`) is no longer counted as a crash.
+
+### Bug fixes
+- Automatic backups taken when a release first starts are no longer listed as safety copies before a restore, and restores no longer delete them or crowd out real safety copies; every kept one can be downloaded.
+- Terminal settings changed in Hermes are no longer reset on every restart, and custom endpoints saved in Hermes are no longer removed when Hermes restarts.
+
+---
+
+## release/v1.0.3/1 — December 13, 2026
+**Hermes v1.0.3 · major (Hermes upgrade, from v0.23.4)**
+
+### Hermes update
+- Hermes Agent v0.23.4 → v1.0.3.
+- The Feishu/Lark, WeChat (Weixin), QQ Bot, DingTalk, WeCom and Yuanbao chat platforms and the ByteRover and RetainDB memory services moved out of Hermes into plugins. Existing setups move over automatically; a bot using one of these platforms downloads its plugin from GitHub when it starts.
+- Gemini (Google AI Studio) now comes from Hermes' Google plugin, which Hermes installs automatically.
+- Some slash commands were merged: `/reload mcp` and `/reload skills` replace `/reload-mcp` and `/reload-skills`, `/verbose` is the one detail command, `/resume` the one way back to an old chat, and `/loop` replaces `/heartbeat`. Old names reply with the new spelling.
+- Sub-agents no longer stop after a fixed number of steps, and chat summaries are prepared in the background ahead of time; both can mean more model usage.
+- Webhooks signed only with the old `X-Webhook-Signature` header are rejected; generic senders must use `X-Webhook-Signature-V2` with `X-Webhook-Timestamp` (GitHub and Linear signatures keep working).
+- The first voice note a bot receives without a speech-to-text provider downloads a free local speech engine onto the volume, so that first reply takes longer.
+
+### Changes to support upstream updates
+- Matrix, including encrypted rooms, works without installing packages on first use.
+- Hermes' default plugins, including the Google plugin that now provides Gemini, are installed while Hermes starts, so Google AI Studio works on a brand-new install. The first start after upgrading takes a little longer while they download.
+- Old copies of plugin dependencies that Hermes no longer uses are deleted at startup, so the volume no longer slowly fills up after upgrades. Your own files are never touched.
+- Chat in the dashboard now runs through the same Hermes program as your bots. While the gateway is stopped in Setup, Hermes starts a chat-only helper so Chat keeps working; messaging bots and scheduled jobs stay off, and Status says so.
+- When Hermes stops the gateway because of a setting it cannot run with, the Logs message names Hermes v1.0.3's new reasons.
+- Hermes v1.0.3 marks its dashboard as deprecated with a banner pointing at commands that don't apply on Railway; the template hides it and keeps running the dashboard for you.
+- Hermes' own Log out button signs you out of the template instead of showing an error page.
+- The Hermes pages also work on a local Docker run without a public domain (v1.0.3 stopped handing them their sign-in token there).
+- Restoring a backup that includes an add-on memory service's files (such as Honcho) onto a new volume finishes on its own: Hermes v1.0.3 needs a second pass for those files, which the template now runs.
+- Revoking a Discord user warns when your Discord allowlist may still let them in; Hermes v1.0.3 also accepts entries written as `<@id>`, `user:id` or a username.
+
+### Improvements
+- Backup advice now appears at the top of the deploy logs on every start and on the Backup & Restore page: download a backup before upgrading, and to go back, redeploy the previous release and restore it there.
+- Going back to the previous release no longer deletes the automatic pre-upgrade backup from the volume; the older Setup lists it under Safety Snapshots. The 10 most recent automatic backups are kept.
+
+## release/v0.23.4/1 — November 28, 2026
+**Hermes v0.23.4 · major (Hermes upgrade, from v0.22.2)**
+
+### Hermes update
+- Hermes Agent v0.22.2 → v0.23.4.
+- Before v0.23.4 first starts on an existing volume, the template saves an automatic backup of your data. Setup → Backup & Restore shows it with a Download button and the steps to go back to v0.22.2; v0.22.2 refuses upgraded data, so going back means restoring this backup there.
+- Chat in the dashboard and `hermes` commands in its terminal now need the bot running: while it is stopped in Setup, they don't start.
+- FAL image generation and the Office documents skill work on first use without installing packages; `hermes` is available in `railway ssh` login shells.
+- GitHub Copilot moved out of Hermes into a plugin. Setup no longer offers it; existing Copilot setups keep working, and Hermes installs the plugin for them.
+- Hermes now always offers the bot a web browser, which needs a cloud browser on Railway: browsing stays off until a Browserbase or Browser Use key is saved in Setup → Tools.
+- A chat interrupted by a crash or forced restart stays paused until someone sends `/discard`. A WhatsApp-only bot stops if WhatsApp asks for a passkey check, which can't be completed on Railway.
+- Hermes no longer deletes ended chats older than 90 days unless you turn session pruning on; the dashboard's "Move to a single Hermes" card does not apply to Railway.
+
+### Changes to support upstream updates
+- The dashboard, Chat and Kanban sign in correctly behind Railway's HTTPS edge with v0.23.4's stricter session cookies.
+- Stop in Setup now really stops the bot: a gateway Hermes starts on its own while the bot is stopped (Cron "Run now", Kanban, a terminal command) is stopped once idle, and taken over when the bot should be running.
+- Restore and Apply dependencies stop the bot even mid-conversation. A restore that Hermes refuses before changing anything leaves the bot running instead of blocking it.
+- A settings migration that stops partway, or a config written by a newer Hermes, no longer keeps the bot offline; Setup shows a warning and the real reason for any failure.
+- Restores started from the Hermes dashboard's own import buttons are blocked; use Setup → Backup & Restore, which takes a safety snapshot first.
+
+### Bug fixes
+- Pairing approvals made at the same moment are no longer lost, and revoking a user also cancels their pending requests.
+- Custom-endpoint API keys that Hermes stores are masked in Setup and removed along with their provider.
+- Restores no longer abort on volumes holding data that Hermes leaves out of backups, such as provider-plugin caches.
+
+### Improvements
+- Status shows "starting" until the bot can answer, and explains a restored profile that is marked to run on another machine.
+- Bundled skills update once before Hermes starts, so none get stuck as "modified"; an HTTP(S)_PROXY variable no longer breaks the dashboard.
+
+---
+
+## release/v0.22.2/2 — October 19, 2026
+**Hermes v0.22.2 · minor**
+
+### Improvements
+- Connect ChatGPT from Setup with a one-time code, confirm a Hermes-listed model before starting, and reconnect or disconnect your account.
+
+### Bug fixes
+- Dashboard-selected models and endpoint settings survive gateway restarts and unrelated setup saves; outdated setup forms are rejected before they can overwrite newer settings.
+- Changing or removing a SuperGrok connection preserves other saved OAuth accounts during token refresh.
+
+---
+
+## release/v0.22.2/1 — October 17, 2026
+**Hermes v0.22.2 · major (Hermes upgrade, from v2026.9.24)**
+
+### Hermes update
+- Hermes Agent v2026.9.24 → v0.22.2, with the release’s managed Python and toolchain built into the image.
+- Email accounts using authenticated senders need Receiving MTA authserv-id in the native Channels → Email settings. Setup highlights missing pins; test with a new email after saving.
+- Several integrations now come from Hermes’ plugin catalog. Startup checks selected integrations and shows missing-plugin recovery commands; existing customized plugins are preserved. Older Hindsight plugins may need a reviewed update before setup or repair.
+
+### Changes to support upstream updates
+- Setup stays available while dependencies and root/named-profile settings are prepared. Progress, warnings, failures and retry controls are visible; chat starts after preparation completes.
+- Setup saves, provider changes and removal use Hermes’ new config rules while preserving unrelated settings and refusing damaged YAML.
+- Apply dependencies restarts the dashboard and a running gateway without changing configuration. A stopped gateway stays stopped and paused bots stay paused.
+- Restore prepares and migrates the imported root and named profiles before restarting Hermes. Preparation failures leave chat stopped and the safety snapshot available; an interrupted import stays blocked across redeploys until recovered.
+
+---
+
+## release/v2026.9.24/2 — October 15, 2026
+**Hermes v2026.9.24 · minor**
+
+### Improvements
+- **Atlas Cloud** is now in the Setup provider dropdown (OpenAI-compatible gateway, `ATLASCLOUD_API_KEY`).
+
+---
+
+## release/v2026.9.24/1 — October 6, 2026
+**Hermes v2026.9.24 · major (Hermes upgrade, from v2026.9.21)**
+
+### Hermes update
+- Hermes Agent **v2026.9.21 → v2026.9.24** (package 0.21.4 → 0.21.5); the native browser Chat now lets you choose a workspace for a new session.
+- **Hindsight is now a catalog plugin rather than a bundled memory provider.** This update does not delete saved settings or the memory bank. Setup shows affected deployments a notice to check each profile, install a missing plugin from the catalog, and test recall and retention. Embedded mode remains unavailable in the default root-running image.
+- **Hindsight users need a separate data backup for rollback or cloning.** The Hermes ZIP does not include external memory or embedded PostgreSQL under `/data/.pg0`; this limit predates the upgrade and is now called out in the Backup page.
+- **Bot Screen remains unavailable in this Railway image.** Browser Chat and its new workspace picker are available; the Desktop screen viewer needs a separate runtime and proxy integration.
+- **Old named-profile replies may need attention.** Hermes now records new outgoing replies in the root ledger; older unfinished replies remain in the named profile's ledger. Startup reports them and continues, so senders may need to make a new request; doing so can repeat tool actions. An unreadable ledger still stops the upgrade.
+- **Hand-written allowlists need full sender IDs.** A short entry such as `alice` no longer matches `alice@example.com`; users approved through the panel already have full IDs.
+
+### Changes to support upstream updates
+- **Existing root and named-profile configs run through Hermes' backed-up migration before startup.** Older profile instructions and the template's model setting are preserved if a migration fails; check warnings and confirm an old MCP server marked disabled now stays off under Hermes' current setting.
+- **Restore refuses an incomplete safety snapshot.** Databases in different profiles are checked by their full paths, so a same-named root database cannot hide a missing profile database.
+
+### Bug fixes
+- **Large manual backups now run as visible background jobs.** Create one from Backup & Restore, watch its phase and file count, and download the prepared ZIP in a separate request. The job and its outcome remain visible after a page reload. Prepared downloads remain available for 6 hours while the container stays up; a restart clearly marks an interrupted or unavailable job so it can be retried.
+- **Backup entries can be removed individually.** Remove clears an expired or failed entry; removing a ready backup also deletes its prepared ZIP after confirmation. A running backup or active download is protected.
+- **Unreadable config is preserved.** Save, gateway start, and xAI OAuth now report a config error instead of replacing the saved file with an empty one.
+- **Pairing approvals survive legacy folder aliases and interrupted writes.** Revoke warns when another access rule may still grant access, instead of claiming the user was blocked.
+- **Status now flags detected chat-history storage problems; Dashboard Stop stays stopped, and planned Restarts no longer count as crashes.**
+- **Runtime setup warnings now explain what survives redeploy.** Hermes packages installed on `/data` persist; provider-specific installers may still need to be run again.
+
+---
+
+## release/v2026.9.21/1 — September 23, 2026
+**Hermes v2026.9.21 · major (Hermes upgrade, from v2026.9.11)**
+
+### Hermes update
+- Hermes Agent **v2026.9.11 → v2026.9.21** (package 0.21.2 → 0.21.4).
+- **One gateway now serves every live profile on the host when the migration
+  preflight says that is safe.** The former `gateway.multiplex_profiles: false`
+  opt-out is retired. This template's `/setup` panel remains the default-profile
+  bootstrap UI; use the native Hermes dashboard's profile selector for named
+  profile configuration and pairing. Start/Stop/Restart controls the shared
+  gateway and therefore affects every served profile.
+- **Temporary provider outages recover for longer instead of ending the turn
+  immediately.** After ordinary retries and fallbacks are exhausted, Hermes now
+  performs up to five bounded recovery cycles with a visible countdown.
+- **Very large conversations compact sooner.** The default absolute compression
+  ceiling is now 256K tokens, preventing million-token contexts from growing to
+  roughly 500K before their first compaction.
+- **New capabilities:** HEIF/HEIC/AVIF image decoding, GPT-Live voice-session
+  negotiation, OpenAI-native web search through Codex OAuth, OpenRouter video
+  generation, lazy MCP startup, and n8n's official HTTP/OAuth MCP integration.
+- **The anonymous `opencode-free` provider was removed upstream** because its
+  relay now rejects external anonymous clients. Existing users must select
+  OpenCode Zen or OpenCode Go and provide that service's API key; the template
+  does not auto-migrate to a credentialed, potentially paid provider.
+- **Fresh installs show model reasoning by default.** Existing volumes keep
+  their saved `display.show_reasoning` value, normally `false`; no user setting
+  is overwritten.
+
+### Changes to support upstream updates
+- **Backup completeness now mirrors all of Hermes' exclusions.** v2026.9.21
+  excludes root/profile `browser_profiles/` plus regenerable `cache/*` trees,
+  while retaining user media and citation evidence. Without the same rules,
+  this template could reject a valid pre-restore safety snapshot because a
+  disposable database was deliberately absent.
+- **Partial manual backups remain downloadable.** Hermes now keeps a partial
+  ZIP but exits 1. The download endpoint accepts that exact result only when
+  the archive is readable, returns it with a warning, and keeps restore safety
+  snapshots fail-closed.
+- **Generic temporary files stay on ephemeral container disk.** Hermes now
+  defaults `TMPDIR`/`TMP`/`TEMP` to `$HERMES_HOME/cache/scratch`; the template
+  pins `TMPDIR=/tmp`, matching its existing terminal-scratch policy and keeping
+  disposable spools off the Railway volume.
+- **SQLite is pinned to the fixed 3.53.4 runtime used by upstream's official
+  image.** Bookworm's 3.40.1 contains the WAL-reset corruption bug and makes
+  Hermes' new FTS write-health probe fail even on a fresh database. The image
+  build now verifies the version and FTS5 trigram support before publishing.
+- **Dashboard restarts get a 15-second graceful shutdown window.** Hermes now
+  joins its SQLite reconciliation worker and closes hosted-room/Chat PTY state
+  during teardown; the former five-second wrapper deadline could SIGKILL it
+  mid-cleanup.
+- **Open Chat pages recover across a dashboard restart.** The loopback
+  dashboard token now stays stable for the wrapper process lifetime, and the
+  proxy translates Hermes' service-restart close into the reconnect signal its
+  SPA understands. Public/gated mode still mints fresh single-use WS tickets.
+
+### Verified unchanged (audited, no action)
+Exact gateway/dashboard/backup/import argv and dispatch · WebSocket routes used
+by the browser dashboard · loopback Host/Origin gates · dashboard password
+login, cookies and WS tickets · `/api/model/set` payload · pairing directory
+resolution and pending/approved schema · gateway PID/lock/socket records · exit
+codes 75/78 and container markers · Docker install-method refusal · all nine
+named install extras · `web_dist` and `HERMES_TUI_DIR` build outputs · xAI OAuth
+device flow and auth-store layout.
+
+---
+
 ## release/v2026.9.11/1 — September 12, 2026
 **Hermes v2026.9.11 · major (Hermes upgrade, from v2026.8.31)**
 
