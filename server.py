@@ -4491,6 +4491,14 @@ routes = [
 
 # No middleware — auth is enforced per-handler via guard(). This keeps /health
 # and /login truly unauthenticated without middleware gymnastics.
+# Optional Store CEO MCP, independently OAuth-authenticated. Disabled by default.
+try:
+    from template_helpers.hermes_control import control_routes
+    routes = control_routes(_is_authenticated, lambda: preparation["state"] == "ready" and not estop_state(), HERMES_HOME) + routes
+except Exception as exc:
+    # Never make the normal dashboard unavailable due to optional control setup.
+    print(f"[hermes-control] initialization refused: {type(exc).__name__}", flush=True)
+
 app = Starlette(routes=routes, lifespan=lifespan)
 
 if __name__ == "__main__":
